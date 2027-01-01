@@ -141,7 +141,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                       SettingsSection(tiles: [
                         SettingsTile.navigation(
                           title: Text(locals.accountName),
-                          value: Text(
+                          description: Text(
                               server.name.isEmpty ? server.url : server.name),
                           leading: const Icon(Icons.badge_outlined),
                           onPressed: (context) async {
@@ -230,7 +230,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                                           NerdVpnAccess.supports(server)) &&
                                       !state.hasBasicAuth,
                                   title: Text(locals.tokenLogin),
-                                  value: loginDescription(
+                                  description: loginDescription(
                                       server.authToken,
                                       locals.tokenLoginDescription,
                                       locals.instanceCertificateTokenLogin),
@@ -246,7 +246,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                                     !isLoggedIn &&
                                     !NerdVpnAccess.supports(server),
                                 title: Text(locals.cookieLogin),
-                                value: loginDescription(
+                                description: loginDescription(
                                     server.sidCookie,
                                     isLinuxDesktop
                                         ? locals.invidiousAccount

@@ -79,8 +79,11 @@ private:
 
 class FixtureClient final : public AccountClient {
 public:
-    FixtureClient() : AccountClient(selected) {}
+    explicit FixtureClient(const Instance &instance = selected) : AccountClient(instance) {}
     QPointer<Reply> reply;
+    QList<QNetworkRequest> requests;
+    QByteArray keyResponse;
+    QByteArray keyRequest;
     QUrl target;
     QByteArray language;
     Operation method = UnknownOperation;
@@ -90,11 +93,14 @@ public:
     bool aborted = false;
 
 private:
-    QNetworkReply *createRequest(Operation op, const QNetworkRequest &request, QIODevice *) override {
+    QNetworkReply *sendScopedRequest(Operation op, const QNetworkRequest &request, QIODevice *data) override {
+        requests.append(request);
         target = request.url();
         language = request.rawHeader("Accept-Language");
         method = op;
-        reply = new Reply(this, request, status, body, length);
+        if (op == PostOperation && data)
+            keyRequest = data->readAll();
+        reply = new Reply(this, request, status, op == PostOperation ? keyResponse : body, length);
         connect(reply, &QNetworkReply::finished, this,
                 [this] { aborted = reply->error() == QNetworkReply::OperationCanceledError; });
         return reply;
@@ -106,6 +112,94 @@ private:
 class AccountClientTest : public QObject {
     Q_OBJECT
 private slots:
+    void tokenSignIn_data() {
+        QTest::addColumn<bool>("provider");
+        QTest::newRow("self-hosted") << false;
+        QTest::newRow("NerdVPN") << true;
+    }
+
+    void tokenSignIn() {
+        QFETCH(bool, provider);
+        auto account = selected;
+        if (provider)
+            account.url = QUrl("https://invidious.nerdvpn.de");
+        FixtureClient client(account);
+        const QByteArray token = "%7B%22session%22%3A%22fixture%22%7D";
+        const QByteArray key = "nvpn_" + QUuid::createUuid().toByteArray(QUuid::Id128);
+        client.keyResponse = QJsonDocument(QJsonObject{{"api_key", QString::fromLatin1(key)}}).toJson();
+        QStringList results;
+        client.signInWithToken(token, {}, [&](const QString &error) { results.append(error); });
+        QTRY_COMPARE(results.size(), 1);
+        QVERIFY(results.first().isEmpty());
+        QCOMPARE(client.requests.size(), provider ? 2 : 1);
+        const auto base = account.url.toString();
+        if (provider) {
+            QCOMPARE(client.requests.first().url(), QUrl(base + "/api/v1/auth/api_key"));
+            QCOMPARE(client.keyRequest, "{}");
+            QVERIFY(!client.requests.first().hasRawHeader("X-Invidious-Token"));
+            QVERIFY(client.providerKey() == key);
+        }
+        const auto subscriptions = QUrl(base + "/api/v1/auth/subscriptions?fields=authorId");
+        QCOMPARE(client.target, subscriptions);
+        QCOMPARE(client.method, QNetworkAccessManager::GetOperation);
+        QVERIFY(client.hasCredentials(subscriptions));
+        QVERIFY(client.cookieJar()->cookiesForUrl(subscriptions).isEmpty());
+        QVERIFY(!client.hasCredentials(QUrl(base + "/api/v1/videos/example")));
+        QVERIFY(!client.hasCredentials(QUrl("https://other.example/api/v1/auth/subscriptions")));
+        const auto saved = client.savedSession();
+        QVERIFY(!saved.isEmpty());
+        FixtureClient restored(account);
+        QVERIFY(restored.restoreSession(saved));
+        QVERIFY(!restored.restoreSession(saved));
+        auto changed = account;
+        changed.id = "other";
+        QVERIFY(!AccountClient(changed).restoreSession(saved));
+        changed = account;
+        changed.url.setHost("other.example");
+        QVERIFY(!AccountClient(changed).restoreSession(saved));
+        results.clear();
+        restored.verify({}, [&](bool verified, bool expired) {
+            QVERIFY(verified && !expired);
+            results.append("success");
+        });
+        QTRY_COMPARE(results.size(), 1);
+        QCOMPARE(restored.requests.size(), 1);
+        QCOMPARE(restored.target, subscriptions);
+        for (const auto &request : client.requests + restored.requests) {
+            QVERIFY(request.rawHeader("Authorization") == "Bearer " + token);
+            QVERIFY(!request.hasRawHeader("Cookie"));
+            QCOMPARE(request.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                     int(QNetworkRequest::ManualRedirectPolicy));
+            if (request.url() == subscriptions)
+                QVERIFY(request.rawHeader("X-Invidious-Token") == (provider ? key : QByteArray{}));
+        }
+    }
+
+    void providerApprovalRequired() {
+        FixtureClient client({"first", "Fixture", QUrl("https://invidious.nerdvpn.de"), {}});
+        client.status = 403;
+        client.keyResponse = R"({"error":"not_yet_eligible"})";
+        QStringList results;
+        client.signInWithToken("fixture-token", {}, [&](const QString &error) { results.append(error); });
+        QTRY_COMPARE(results.size(), 1);
+        QVERIFY(results.first().contains("approval", Qt::CaseInsensitive));
+        QCOMPARE(client.requests.size(), 1);
+        QVERIFY(client.savedSession().isEmpty());
+    }
+
+    void invalidTokensAreNeverSent() {
+        for (const auto &value : QList<QByteArray>{{}, "a\nb", "abc def", "secret\rvalue", QByteArray(65537, 'a'),
+                                                   "nvpn_" + QUuid::createUuid().toByteArray(QUuid::Id128)}) {
+            FixtureClient client;
+            QStringList results;
+            client.signInWithToken(value, {}, [&](const QString &error) { results.append(error); });
+            QTRY_COMPARE(results.size(), 1);
+            QVERIFY(!results.first().isEmpty());
+            QVERIFY(client.requests.isEmpty());
+            QVERIFY(client.savedSession().isEmpty());
+        }
+    }
+
     void persistentSessionIsScoped() {
         AccountClient source(selected);
         QVERIFY(source.cookieJar()->setCookiesFromUrl({fixture()}, signIn));

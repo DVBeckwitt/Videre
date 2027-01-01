@@ -796,6 +796,9 @@ private slots:
         QVERIFY(detached->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
         auto *pin = detached->findChild<QToolButton *>("pipPin");
         auto *maximize = detached->findChild<QToolButton *>("pipMaximize");
+        auto *exit = detached->findChild<QToolButton *>("exitDetached");
+        QVERIFY(exit && exit->isVisible());
+        QCOMPARE(exit->accessibleName(), VideoSurface::tr("Close picture in picture"));
         QVERIFY(pin && pin->isVisible() && pin->isCheckable() && pin->isChecked());
         QVERIFY(maximize && maximize->isVisible() && maximize->isCheckable());
         QCOMPARE(maximize->isChecked(), detached->isMaximized());
@@ -844,6 +847,7 @@ private slots:
         QTRY_VERIFY(visible());
         auto *fullscreen = surface.findChild<QWidget *>("detachedVideo");
         QVERIFY(fullscreen && fullscreen != detached);
+        QCOMPARE(exit->accessibleName(), VideoSurface::tr("Return to player"));
         QVERIFY(!fullscreen->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
         QVERIFY(!pin->isVisible() && !maximize->isVisible());
         QTest::keyClick(fullscreen, Qt::Key_Escape);
@@ -853,6 +857,7 @@ private slots:
         QVERIFY(surface.isPictureInPicture());
         QTRY_VERIFY(visible());
         QCOMPARE(surface.findChild<QWidget *>("detachedVideo"), detached);
+        QCOMPARE(exit->accessibleName(), VideoSurface::tr("Close picture in picture"));
         QTRY_VERIFY(geometryRestored());
         QVERIFY(pin->isVisible() && !pin->isChecked());
         QVERIFY(!detached->windowFlags().testFlag(Qt::WindowStaysOnTopHint));

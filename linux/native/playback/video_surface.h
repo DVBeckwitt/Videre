@@ -93,6 +93,7 @@ private:
     QWidget *restore_ = nullptr;
     TransportButton *pipPin_ = nullptr;
     TransportButton *pipMaximize_ = nullptr;
+    TransportButton *exitDetached_ = nullptr;
     TransportButton *play_ = nullptr;
     TransportButton *back_ = nullptr;
     TransportButton *forward_ = nullptr;

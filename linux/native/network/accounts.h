@@ -4,7 +4,6 @@
 #include "network/remembered_sessions.h"
 #include "network/streams.h"
 
-class QNetworkAccessManager;
 class QWidget;
 
 namespace videre {
@@ -29,7 +28,7 @@ public:
     Headers headers(const Instance &instance) const;
     bool needsProviderKey(const Instance &instance) const;
     bool restoring(const QString &id) const;
-    QNetworkAccessManager *authenticatedClient(const Instance &instance) const;
+    AccountClient *authenticatedClient(const Instance &instance) const;
     void edit(QWidget *parent, Transport *transport = nullptr, const QString &presetKey = {});
 
 signals:
@@ -44,7 +43,7 @@ private:
         QUrl base;
         Headers headers;
         QByteArray providerKey;
-        QNetworkAccessManager *client = nullptr;
+        AccountClient *client = nullptr;
     };
 
     QList<Instance> approved(const QString &activity, bool publicContent) const;
@@ -55,6 +54,7 @@ private:
     void applyProvider(const Instance &instance, const QByteArray &key);
     void activate(const Instance &instance, AccountClient *client);
     void signIn(const Instance &instance, QWidget *parent);
+    void signInWithToken(const Instance &instance, QWidget *parent);
     void signOut(const QString &id);
 
     Store &store;

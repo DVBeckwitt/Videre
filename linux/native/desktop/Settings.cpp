@@ -677,8 +677,9 @@ Settings::Settings(App &app, QWidget *parent) : QWidget(parent) {
     auto *account = section(layout, tr("Profile & connections"));
     connect(button(account, tr("Current profile"), tr("Manage profiles")), &QPushButton::clicked,
             this, &Settings::profilesRequested);
-    connect(button(account, tr("Servers and sign-in"), tr("Manage instances")), &QPushButton::clicked,
-            &app, &App::accountsRequested);
+    auto *instances = button(account, tr("Servers and sign-in"), tr("Manage instances"));
+    instances->setAccessibleDescription(tr("Sign in with a browser or token, or manage your NerdVPN API key."));
+    connect(instances, &QPushButton::clicked, &app, &App::accountsRequested);
     connect(button(account, tr("Import or export"), tr("Backup and restore")), &QPushButton::clicked,
             &app, &App::transferRequested);
     connect(button(account, tr("TV and devices"), tr("Cast or pair")), &QPushButton::clicked,
@@ -821,7 +822,8 @@ Settings::Settings(App &app, QWidget *parent) : QWidget(parent) {
 
     auto *support = section(layout, tr("Help & support"));
     service(support, tr("Installation"), tr("Install or remove Videre…"), "install-videre");
-    service(support, tr("Updates"), tr("Check for updates"), "updates");
+    auto *updates = service(support, tr("Updates"), tr("Check for updates"), "updates");
+    updates->setAccessibleDescription(tr("Manage daily update alerts and download a new version of Videre."));
     service(support, tr("What’s new"), tr("Release notes"), "release-notes");
     service(support, tr("Troubleshooting"), tr("App diagnostics"), "diagnostics");
     service(support, tr("Feedback"), tr("Send feedback"), "feedback");

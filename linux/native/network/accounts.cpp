@@ -2,6 +2,7 @@
 #include "core/instance_presets.h"
 #include "network/account_client.h"
 #include "network/backup_checks.h"
+#include "network/browser_sign_in.h"
 #include "network/companions.h"
 #include "network/discovery_cache.h"
 #include "network/provider.h"
@@ -328,7 +329,7 @@ void Accounts::applyProvider(const Instance &instance, const QByteArray &key) {
     session.providerKey = key;
 }
 
-QNetworkAccessManager *Accounts::authenticatedClient(const Instance &instance) const {
+AccountClient *Accounts::authenticatedClient(const Instance &instance) const {
     const auto session = sessions.constFind(instance.id);
     return validProxy && session != sessions.cend() && session->base == instance.url ? session->client
                                                                                      : nullptr;
@@ -344,6 +345,8 @@ void Accounts::activate(const Instance &instance, AccountClient *client) {
     auto &session = sessions[instance.id];
     session.base = instance.url;
     session.client = client;
+    if (!client->providerKey().isEmpty())
+        session.providerKey = client->providerKey();
     connect(client, &QNetworkAccessManager::finished, this, [this, client, instance](QNetworkReply *reply) {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status != 401 && status != 403)
@@ -366,20 +369,17 @@ void Accounts::signOut(const QString &id) {
     auto session = sessions.find(id);
     if (session == sessions.end())
         return;
-    if (!session->providerKey.isEmpty()) {
-        session->providerKey.clear();
-        if (session->headers.isEmpty())
-            sessions.erase(session);
-        emit changed();
-        return;
-    }
-    if (!session->client)
-        return;
+    const bool hadKey = !session->providerKey.isEmpty();
+    session->providerKey.clear();
     auto *client = std::exchange(session->client, nullptr);
     if (session->headers.isEmpty())
         sessions.erase(session);
-    retire(client);
-    emit sessionChanged(id, false);
+    if (client) {
+        retire(client);
+        emit sessionChanged(id, false);
+    }
+    if (hadKey)
+        emit changed();
 }
 
 namespace {
@@ -518,6 +518,140 @@ void Accounts::signIn(const Instance &instance, QWidget *parent) {
     activate(instance, client);
 }
 
+void Accounts::signInWithToken(const Instance &instance, QWidget *parent) {
+    const auto profile = store.profileId();
+    const auto connection = proxy();
+    const auto current = [&] {
+        return validProxy && instance.url.scheme() == "https" && !authenticatedClient(instance) &&
+               !store.setting("incognito").toBool() && !saved.pending(instance.id) &&
+               store.profileId() == profile && proxy() == connection && this->instance(instance.id).url == instance.url;
+    };
+    if (!current())
+        return;
+    const bool provider = providerInstance(instance);
+    QDialog dialog(parent);
+    dialog.setWindowTitle(provider ? tr("Sign in to NerdVPN") : tr("Sign in with token"));
+    dialog.setMinimumWidth(380);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *site = new QLabel(instance.url.toDisplayString());
+    site->setTextFormat(Qt::PlainText);
+    site->setWordWrap(true);
+    layout->addWidget(site);
+    auto *scope = new QLabel(provider
+        ? tr("Authorize your Invidious account and API access. Videre will request your NerdVPN API key for playback.")
+        : tr("Authorize Videre to access your feed, subscriptions, playlists and history."));
+    scope->setWordWrap(true);
+    layout->addWidget(scope);
+    const bool direct = connection.type() == QNetworkProxy::NoProxy && !instance.url.host().endsWith(".onion");
+    auto *browser = new QPushButton(tr("Open browser"));
+    browser->setObjectName("browserSignIn");
+    browser->setAutoDefault(false);
+    auto *hint = new QLabel(direct
+        ? tr("Your browser uses its own connection and cookies. Approve access there or paste an account token below.")
+        : tr("Browser sign-in is unavailable with a proxy. Paste an account token for this address."));
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    layout->addWidget(browser);
+    browser->setVisible(direct);
+    auto *entry = new QLineEdit;
+    entry->setObjectName("accountToken");
+    entry->setMaxLength(AccountClient::maxTokenBytes + 1);
+    entry->setEchoMode(QLineEdit::Password);
+    entry->setInputMethodHints(Qt::ImhHiddenText | Qt::ImhNoPredictiveText | Qt::ImhSensitiveData);
+    auto *label = new QLabel(tr("Invidious account token"));
+    label->setBuddy(entry);
+    layout->addWidget(label);
+    layout->addWidget(entry);
+    auto *remember = new QCheckBox(tr("Remember this sign-in in the desktop keyring"));
+    remember->setObjectName("rememberSignIn");
+    layout->addWidget(remember);
+    if (saved.remembered(instance.id)) {
+        auto *replacement = new QLabel(tr("Signing in replaces the saved credentials for this instance. "
+                                           "Leave this unchecked to remove them from the keyring."));
+        replacement->setWordWrap(true);
+        layout->addWidget(replacement);
+    }
+    auto *status = new QLabel;
+    status->setTextFormat(Qt::PlainText);
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto *submit = buttons->addButton(tr("Sign in"), QDialogButtonBox::AcceptRole);
+    submit->setObjectName("submitToken");
+    submit->setEnabled(false);
+    submit->setDefault(true);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(this, &Accounts::changed, &dialog, &QDialog::reject);
+    connect(&store, &Store::profileAboutToChange, &dialog, &QDialog::reject);
+    connect(&store, &Store::settingChanged, &dialog, [&](const QString &name) {
+        if (name == "incognito" && store.setting(name).toBool())
+            dialog.reject();
+    });
+    connect(entry, &QLineEdit::textChanged, &dialog, [=](const QString &value) {
+        const bool valid = AccountClient::validToken(value.trimmed().toUtf8());
+        submit->setEnabled(valid && entry->isEnabled());
+        status->setText(valid || value.isEmpty() ? QString() : tr("Enter the complete Invidious account token."));
+    });
+    const auto busy = [=](bool waiting) {
+        browser->setEnabled(!waiting);
+        entry->setEnabled(!waiting);
+        remember->setEnabled(!waiting);
+        submit->setEnabled(false);
+        entry->clear();
+    };
+    QPointer<AccountClient> client;
+    const auto failed = [&](const QString &message) {
+        retire(client);
+        client.clear();
+        busy(false);
+        status->setText(message);
+    };
+    const auto verify = [&](const QByteArray &token) {
+        if (!current())
+            return dialog.reject();
+        busy(true);
+        status->setText(tr("Verifying sign-in…"));
+        client = saved.createClient(instance, &dialog);
+        client->setProxy(connection);
+        client->signInWithToken(token, sessions.value(instance.id).headers, [&](const QString &error) {
+            if (error.isEmpty())
+                dialog.accept();
+            else
+                failed(error);
+        });
+    };
+    connect(submit, &QPushButton::clicked, &dialog, [&] { verify(entry->text().trimmed().toUtf8()); });
+    connect(browser, &QPushButton::clicked, &dialog, [&] {
+        if (!direct || !current())
+            return;
+        busy(true);
+        status->setText(tr("Complete sign-in in your browser."));
+        auto *attempt = new BrowserSignIn(&dialog);
+        connect(attempt, &BrowserSignIn::granted, &dialog, [&, attempt](const QByteArray &token) {
+            attempt->deleteLater();
+            verify(token);
+        });
+        connect(attempt, &BrowserSignIn::failed, &dialog, [&, attempt](const QString &message) {
+            attempt->deleteLater();
+            failed(message);
+        });
+        if (!attempt->start(instance)) {
+            attempt->deleteLater();
+            failed(tr("Could not open your browser. Paste an account token to continue."));
+        }
+    });
+    if (dialog.exec() != QDialog::Accepted || !client || !current())
+        return;
+    if (remember->isChecked())
+        saved.remember(instance, client->savedSession());
+    else
+        saved.forget(instance.id);
+    activate(instance, client);
+    if (provider)
+        emit changed();
+}
+
 void Accounts::edit(QWidget *parent, Transport *transport, const QString &presetKey) {
     QDialog dialog(parent);
     dialog.setWindowTitle(tr("Instances and accounts"));
@@ -554,7 +688,12 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
     auto *hint = new QLabel;
     hint->setTextFormat(Qt::PlainText);
     hint->setWordWrap(true);
-    listLayout->addWidget(hint);
+    auto *access = new QHBoxLayout;
+    auto *tokenSignIn = new QPushButton(tr("Sign in with token…"));
+    tokenSignIn->setObjectName("tokenSignIn");
+    access->addWidget(hint, 1);
+    access->addWidget(tokenSignIn);
+    listLayout->addLayout(access);
 
     auto *headerRow = new QHBoxLayout;
     auto *headerName = new QComboBox;
@@ -784,15 +923,16 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
         const bool configured = provider && !needsProviderKey(selected);
         forget->setVisible(!loggedIn && (remembered || configured));
         forget->setText(provider ? tr("Forget key") : tr("Forget sign-in"));
-        authenticate->setText(provider && (configured || !remembered) ? tr("API key…")
-                              : loggedIn                              ? tr("Sign out")
-                              : remembered                            ? tr("Try again")
-                                                                      : tr("Sign in"));
+        authenticate->setText(loggedIn                                  ? tr("Sign out")
+                              : provider && (configured || !remembered) ? tr("API key…")
+                              : remembered                              ? tr("Try again")
+                                                                        : tr("Sign in"));
         const bool admitted =
             savedAccount && instance(selected.id).url == selected.url && !selected.url.isEmpty();
-        authenticate->setEnabled(loggedIn ||
-                                 (admitted && !privateMode && !saved.pending(selected.id) && !proxyEdited() &&
-                                  (provider || selected.url.scheme() == "https")));
+        const bool canSignIn = admitted && !privateMode && !saved.pending(selected.id) && !proxyEdited();
+        tokenSignIn->setVisible(!loggedIn && selected.url.scheme() == "https");
+        tokenSignIn->setEnabled(canSignIn && !loggedIn);
+        authenticate->setEnabled(loggedIn || (canSignIn && (provider || selected.url.scheme() == "https")));
         headerName->setEnabled(validAccount);
         header->setEnabled(validAccount);
         refreshHeader();
@@ -802,8 +942,10 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
             hint->setText(tr("Remove the account with a missing or duplicate ID and add it again."));
         else if (privateMode)
             hint->setText(tr("Account sign-ins are paused in incognito mode."));
+        else if (!savedAccount && provider && selected.url.scheme() != "https")
+            hint->setText(tr("Choose Apply, then enter your NerdVPN API key."));
         else if (!savedAccount && provider)
-            hint->setText(tr("NerdVPN requires an API key. Choose Apply, then API key…"));
+            hint->setText(tr("Choose Apply, then sign in with a token or enter your NerdVPN API key."));
         else if (!savedAccount)
             hint->setText(tr("Choose Apply to save this account before signing in."));
         else if (!loggedIn && proxyEdited())
@@ -814,10 +956,14 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
             hint->setText(tr("Sign-in requires an HTTPS instance."));
         else if (!saved.status(selected.id).isEmpty())
             hint->setText(saved.status(selected.id));
-        else if (provider)
+        else if (provider && selected.url.scheme() != "https")
             hint->setText(configured
                               ? tr("NerdVPN API key configured for this address.")
                               : tr("Enter the API key from NerdVPN preferences to browse and play media."));
+        else if (provider && !loggedIn)
+            hint->setText(configured
+                              ? tr("NerdVPN API key configured. Sign in with a token for your library.")
+                              : tr("Sign in with a token or enter the API key from NerdVPN preferences."));
         else if (loggedIn)
             hint->setText(remembered ? tr("Signed in using the desktop keyring.")
                                      : tr("Signed in for this session."));
@@ -981,6 +1127,14 @@ void Accounts::edit(QWidget *parent, Transport *transport, const QString &preset
     connect(forget, &QPushButton::clicked, &dialog, [&] {
         QScopedValueRollback<bool> action(ownChange, true);
         signOut(draft.value(list->currentRow()).id);
+        refreshSelection();
+    });
+    connect(tokenSignIn, &QPushButton::clicked, &dialog, [&] {
+        if (proxyEdited())
+            return;
+        const auto selected = draft.value(list->currentRow());
+        QScopedValueRollback<bool> action(ownChange, true);
+        signInWithToken(selected, &dialog);
         refreshSelection();
     });
     connect(authenticate, &QPushButton::clicked, &dialog, [&] {

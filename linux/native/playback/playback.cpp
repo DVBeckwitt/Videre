@@ -1357,6 +1357,7 @@ void PlaybackPage::captionsMenu(QWidget *anchor) {
         return;
     auto *menu = createMenu(app_, anchor);
     menu->setObjectName("captionsMenu");
+    menu->setTitle(tr("Subtitles/CC"));
     populateCaptions(menu);
     if (usesVideoMenu(anchor))
         showVideoMenu(anchor, menu, menu);

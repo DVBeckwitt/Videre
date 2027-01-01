@@ -51,6 +51,14 @@ QUrl issueUrl(int issue);
 struct Release {
     QString version;
     bool newer = false;
+    QJsonArray assets;
+};
+
+struct Package {
+    QString name;
+    QUrl url;
+    QByteArray sha256;
+    int size;
 };
 
 struct Update {
@@ -66,6 +74,8 @@ struct Update {
 
 QStringList noteVersions();
 QString linuxAsset();
+QString systemAsset();
+std::optional<Package> packageFor(const Release &release, const QString &asset);
 QUrl releasesEndpoint(const QString &installed);
 std::optional<Release> latest(const QJsonDocument &response, const QString &installed);
 

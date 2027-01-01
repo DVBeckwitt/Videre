@@ -38,6 +38,7 @@ public:
 signals:
     void activated(const QString &id);
     void musicActivated(const QString &id);
+    void homeRequested();
     void toggleRequested();
 
 private:
@@ -45,8 +46,7 @@ private:
     QBoxLayout *top;
     QScrollArea *scroll;
     QVBoxLayout *list;
-    QLabel *brand;
-    QLabel *logo;
+    QAbstractButton *brand;
     QAbstractButton *toggle;
     QMap<int, QLabel *> headings;
     QList<QAbstractButton *> destinations;
@@ -63,7 +63,7 @@ class MusicBar final : public QWidget {
     Q_OBJECT
 public:
     explicit MusicBar(QWidget *moods, QWidget *parent = nullptr);
-    void setExploring(bool active);
+    void setSection(const QString &section);
 
 signals:
     void genresRequested();
@@ -71,6 +71,7 @@ signals:
 
 private:
     QAbstractButton *genres;
+    QAbstractButton *charts;
 };
 
 class Header final : public QWidget {
@@ -89,6 +90,7 @@ public:
 
 signals:
     void toggleSidebarRequested();
+    void homeRequested();
     void backRequested();
     void searchRequested(const QString &query, bool music);
     void modeRequested(bool music);
@@ -105,7 +107,7 @@ private:
     QAbstractButton *profile;
     QLineEdit *query;
     QAbstractButton *sidebarToggle;
-    QWidget *brand;
+    QAbstractButton *brand;
     QAbstractButton *videoMode;
     QAbstractButton *musicMode;
 };

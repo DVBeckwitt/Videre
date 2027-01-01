@@ -1,10 +1,21 @@
 #include "Theme.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QEvent>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
 #include <QPalette>
+#include <QProgressDialog>
+#include <QPushButton>
+#include <QScreen>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QToolButton>
 #include <QWidget>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
 #include <QAccessibilityHints>
@@ -15,6 +26,95 @@ namespace {
 
 bool reducedMotion = false;
 bool purpleTheme = true;
+
+class PopupControls final : public QObject {
+public:
+    using QObject::QObject;
+
+private:
+    static void prepareDialog(QDialog *dialog) {
+        if (auto *progress = qobject_cast<QProgressDialog *>(dialog)) {
+            if (auto *cancel = progress->findChild<QPushButton *>(QString(), Qt::FindDirectChildrenOnly))
+                cancel->setIcon(dialog->style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+            return;
+        }
+        auto *layout = dialog->layout();
+        if (!layout || layout->menuBar())
+            return;
+        auto *header = new QWidget(dialog);
+        auto *row = new QHBoxLayout(header);
+        row->setContentsMargins(12, 4, 6, 0);
+        auto *title = dialog->findChild<QLabel *>("title", Qt::FindDirectChildrenOnly);
+        if (title && layout->indexOf(title) == 0 && title->text() == dialog->windowTitle()) {
+            layout->removeWidget(title);
+        } else {
+            title = new QLabel(header);
+            title->setTextFormat(Qt::PlainText);
+            title->setText(dialog->windowTitle());
+            title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            auto font = title->font();
+            font.setBold(true);
+            title->setFont(font);
+            connect(dialog, &QWidget::windowTitleChanged, title, &QLabel::setText);
+        }
+        row->addWidget(title, 1);
+        auto *close = popupCloseButton(header);
+        connect(close, &QToolButton::clicked, dialog, &QWidget::close);
+        row->addWidget(close);
+        layout->setMenuBar(header);
+    }
+
+    static void preparePopup(QWidget *popup, QEvent *event) {
+        auto *combo = qobject_cast<QComboBox *>(popup->parentWidget());
+        if (qobject_cast<QMenu *>(popup))
+            combo = nullptr;
+        if (event->type() == QEvent::Hide) {
+            if (combo && !event->spontaneous())
+                popup->setContentsMargins(0, 0, 0, 0);
+            return;
+        }
+        auto *close = popup->findChild<QToolButton *>("popupClose", Qt::FindDirectChildrenOnly);
+        if (!close) {
+            close = popupCloseButton(popup);
+            close->setFocusPolicy(Qt::NoFocus);
+            if (combo)
+                connect(close, &QToolButton::clicked, combo, &QComboBox::hidePopup);
+            else
+                connect(close, &QToolButton::clicked, popup, &QWidget::close);
+            if (qobject_cast<QAbstractItemView *>(popup)) {
+                popup->setStyleSheet(popup->styleSheet() + QStringLiteral(
+                    "QAbstractItemView { padding-%1: %2px; } QAbstractItemView::item { min-height: %3px; }")
+                    .arg(popup->isRightToLeft() ? "left" : "right")
+                    .arg(close->width() + 8).arg(close->height() + 4));
+            } else if (!combo) {
+                popup->setContentsMargins(0, close->height(), 0, 0);
+            }
+        }
+        if (combo && event->type() == QEvent::Show && !event->spontaneous()) {
+            // Reserve space after Qt measures the choices so it keeps the last row visible.
+            const auto screen = popup->screen()->availableGeometry();
+            auto rect = popup->geometry();
+            rect.setHeight(qMin(screen.height(), rect.height() + close->height()));
+            rect.moveTop(qMax(screen.top(), rect.top() - close->height()));
+            popup->setGeometry(rect);
+            popup->setContentsMargins(0, close->height(), 0, 0);
+        }
+        close->move(popup->isRightToLeft() ? 4 : popup->width() - close->width() - 4, 3);
+    }
+
+    bool eventFilter(QObject *target, QEvent *event) override {
+        if (event->type() == QEvent::Polish || event->type() == QEvent::Show) {
+            if (auto *dialog = qobject_cast<QDialog *>(target); dialog && dialog->isWindow())
+                prepareDialog(dialog);
+        }
+        if (event->type() == QEvent::Polish || event->type() == QEvent::Show ||
+            event->type() == QEvent::Resize || event->type() == QEvent::Hide) {
+            if (auto *popup = qobject_cast<QWidget *>(target); popup && popup->windowType() == Qt::Popup)
+                preparePopup(popup, event);
+        }
+        return false;
+    }
+};
 
 struct Colors {
     QRgb window, surface, field, button, outline, text, muted, accent, onAccent, link;
@@ -85,6 +185,9 @@ QString styleSheet(const Colors &colors) {
         QLabel#title { font-size: 18pt; font-weight: 700; }
         QLabel#muted, QLabel#sidebarSection { color: %1; }
         QToolTip { border: 1px solid palette(mid); padding: 4px 8px; }
+        QToolButton[popupClose="true"] { color: palette(window-text); border: none; border-radius: 14px; font-size: 21px; }
+        QToolButton[popupClose="true"]:hover, QToolButton[popupClose="true"]:focus { background: %2; }
+        QToolButton[popupClose="true"]:pressed { background: %3; }
         QScrollBar:vertical { width: 0; }
         QScrollBar:horizontal { height: 0; }
         QSplitter::handle { background: transparent; border: none; }
@@ -180,6 +283,22 @@ QString styleSheet(const Colors &colors) {
     return css;
 }
 
+}
+
+void installPopupControls(QApplication &application) {
+    application.installEventFilter(new PopupControls(&application));
+}
+
+QToolButton *popupCloseButton(QWidget *parent) {
+    auto *button = new QToolButton(parent);
+    button->setObjectName("popupClose");
+    button->setProperty("popupClose", true);
+    button->setText(QStringLiteral("×"));
+    button->setAccessibleName(QObject::tr("Close"));
+    button->setToolTip(button->accessibleName());
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFixedSize(28, 28);
+    return button;
 }
 
 bool isPurpleTheme() {

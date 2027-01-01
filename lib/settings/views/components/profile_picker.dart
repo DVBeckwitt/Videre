@@ -8,11 +8,13 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../screens/instances.dart';
+import '../screens/manage_single_server.dart';
 import 'saved_account_setting.dart';
 
 Future<void> showPlaybackBackupSetting(BuildContext context) async {
@@ -292,9 +294,32 @@ class _ProfilePickerState extends State<ProfilePicker> {
     }
   }
 
+  Future<void> _manageAccount(Server account) async {
+    final app = context.read<AppCubit>();
+    if (ModalRoute.of(context)?.isCurrent != true ||
+        app.isClosed ||
+        app.state.globalLoading ||
+        app.state.sessionRecoveryRequired) {
+      return;
+    }
+    await _run(() async {
+      if (db.profileId != account.profileId) return;
+      final saved = db.getAccount(account.accountId);
+      if (saved == null) return;
+      await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => BlocProvider.value(
+            value: app, child: ManageSingleServerScreen(server: saved)),
+      ));
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
+    final mobile = !isTv &&
+        !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
     return PopScope(
       canPop: !_busy,
       child: Shortcuts(
@@ -407,6 +432,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
                     subtitle: account.name.isEmpty ? null : Text(account.url),
                     enabled: !_busy,
                     onTap: () => _select(account.profileId, account: account),
+                    onLongPress: mobile ? () => _manageAccount(account) : null,
                   ),
               ],
             ]),

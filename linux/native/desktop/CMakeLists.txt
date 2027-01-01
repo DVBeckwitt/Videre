@@ -47,7 +47,7 @@ qt_add_resources(videre_desktop videre_languages
     PREFIX "/videre/languages" BASE "${catalog_dir}" FILES ${catalogs})
 
 if(BUILD_TESTING)
-    foreach(suite IN ITEMS Navigation Catalog Details MainWindow VideoFilters VoiceInput DiscoveryBar Translation AccountHistory AccountPlaylists Collections Settings Subscriptions PlaylistResume Theme)
+    foreach(suite IN ITEMS Navigation Catalog Details MainWindow VideoFilters VoiceInput DiscoveryBar Translation AccountHistory AccountPlaylists Collections Settings Subscriptions PlaylistResume Theme Popup)
         set(target "videre_desktop_${suite}Test")
         add_executable(${target} ${suite}Test.cpp)
         target_link_libraries(${target} PRIVATE videre_desktop Qt6::Test)

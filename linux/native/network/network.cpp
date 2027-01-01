@@ -720,7 +720,7 @@ class Network final : public QObject {
         }
         job.awaitingKey.reset();
         if (missingKey)
-            return fail(id, tr("Enter a NerdVPN API key in Instances and accounts."));
+            return fail(id, tr("Sign in with a token or enter a NerdVPN API key in Instances and accounts."), instance.id);
         if (!client)
             return fail(id, tr("Sign in to this instance to view your account."));
         // Keep playback metadata and media in one connection pool, separate from catalog traffic.
@@ -931,12 +931,12 @@ class Network final : public QObject {
         request(id, job);
     }
 
-    void fail(quint64 id, QString message) {
+    void fail(quint64 id, QString message, QString requiredAccount = {}) {
         const bool resolving = jobs.take(id).resolving;
-        error(id, resolving, message);
+        error(id, resolving, message, requiredAccount);
     }
 
-    void error(quint64 id, bool resolving, const QString &message) {
+    void error(quint64 id, bool resolving, const QString &message, const QString &requiredAccount = {}) {
         if (resolving) {
             Source source;
             source.error = message;
@@ -944,6 +944,8 @@ class Network final : public QObject {
         } else {
             Result result;
             result.error = message;
+            if (!requiredAccount.isEmpty())
+                result.extra["requiresSignIn"] = requiredAccount;
             emit app.queryFinished(id, result);
         }
     }

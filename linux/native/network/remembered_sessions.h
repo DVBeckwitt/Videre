@@ -20,6 +20,7 @@ public:
 
     void update(const QList<Instance> &instances);
     void remember(const Instance &instance, const QByteArray &payload);
+    AccountClient *createClient(const Instance &instance, QObject *parent);
     void forget(const QString &id);
     bool remembered(const QString &id) const;
     bool pending(const QString &id) const;

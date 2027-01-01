@@ -14,7 +14,6 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QPushButton>
-#include <QScreen>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -118,15 +117,21 @@ struct Browser {
     App app{store};
     QMainWindow window;
     Fixtures *network = new Fixtures;
-    QPointer<QDialog> dialog{charts::open(app, window, std::unique_ptr<Fixtures>(network))};
-    QComboBox *provider = dialog->findChild<QComboBox *>("chartProvider");
-    QComboBox *market = dialog->findChild<QComboBox *>("chartMarket");
-    QComboBox *edition = dialog->findChild<QComboBox *>("chartEdition");
-    QCheckBox *consent = dialog->findChild<QCheckBox *>("chartConsent");
-    QPushButton *load = dialog->findChild<QPushButton *>("chartLoad");
-    QPushButton *search = dialog->findChild<QPushButton *>("chartSearch");
-    QTreeWidget *table = dialog->findChild<QTreeWidget *>("chartRows");
-    QLabel *status = dialog->findChild<QLabel *>("chartStatus");
+    QWidget *page = charts::page(app, std::unique_ptr<Fixtures>(network));
+    QComboBox *provider = page->findChild<QComboBox *>("chartProvider");
+    QComboBox *market = page->findChild<QComboBox *>("chartMarket");
+    QComboBox *edition = page->findChild<QComboBox *>("chartEdition");
+    QCheckBox *consent = page->findChild<QCheckBox *>("chartConsent");
+    QPushButton *load = page->findChild<QPushButton *>("chartLoad");
+    QPushButton *search = page->findChild<QPushButton *>("chartSearch");
+    QTreeWidget *table = page->findChild<QTreeWidget *>("chartRows");
+    QLabel *status = page->findChild<QLabel *>("chartStatus");
+
+    Browser() {
+        window.setCentralWidget(page);
+        window.resize(480, 400);
+        window.show();
+    }
 
     void choose(Provider type) { provider->setCurrentIndex(provider->findData(int(type))); }
 
@@ -235,9 +240,10 @@ void ChartsTest::consentAndCatalogSearch() {
     QSignalSpy pages(&browser.app, &App::navigationRequested);
     QSignalSpy queries(&browser.app, &App::queryRequested);
     QSignalSpy playback(&browser.app, &App::resolveRequested);
-    QVERIFY(browser.dialog->isVisible());
-    auto area = browser.dialog->screen()->availableGeometry().size();
-    QCOMPARE(browser.dialog->size(), browser.dialog->size().boundedTo(area));
+    QVERIFY(browser.page->isVisible() && !browser.page->isWindow());
+    QCOMPARE(browser.page->window(), &browser.window);
+    QCOMPARE(browser.page->size(), browser.window.size());
+    QVERIFY(!browser.window.findChild<QDialog *>());
     QCOMPARE(browser.provider->currentData().toInt(), int(Provider::YouTube));
     browser.choose(Provider::Spotify);
     QVERIFY(browser.consent->isVisible() && !browser.consent->isChecked());
@@ -283,11 +289,14 @@ void ChartsTest::consentAndCatalogSearch() {
     QVERIFY(song.extra["music"].toBool());
     QVERIFY(song.id.isEmpty() && song.url.isEmpty() && song.thumbnail.isEmpty() && song.instanceId.isEmpty());
     QVERIFY(playback.isEmpty());
-    QTRY_VERIFY(browser.dialog.isNull());
-    auto *dialog = charts::open(browser.app, browser.window, {});
-    QCOMPARE(dialog->findChild<QComboBox *>("chartProvider")->currentData().toInt(), int(Provider::Apple));
-    QVERIFY(!dialog->findChild<QCheckBox *>("chartConsent")->isChecked());
-    dialog->close();
+    browser.page->hide();
+    browser.page->show();
+    QCOMPARE(browser.table->currentItem()->text(1), "Sample B");
+    QCOMPARE(browser.network->requests.size(), 2);
+    browser.window.setCentralWidget(createMusicCharts(browser.app));
+    auto *page = browser.window.centralWidget();
+    QCOMPARE(page->findChild<QComboBox *>("chartProvider")->currentData().toInt(), int(Provider::Apple));
+    QVERIFY(!page->findChild<QCheckBox *>("chartConsent")->isChecked());
 }
 
 void ChartsTest::revokeAndCancel() {
@@ -303,58 +312,51 @@ void ChartsTest::revokeAndCancel() {
     QVERIFY(pending->aborted && !browser.consent->isChecked());
     browser.loadApple();
     pending = browser.network->reply;
+    browser.page->hide();
+    QVERIFY(pending->aborted && !browser.search->isEnabled());
+    browser.page->show();
+    QVERIFY(browser.load->isEnabled());
+    browser.loadApple();
+    pending = browser.network->reply;
     browser.store.setSetting("incognito", true);
-    QVERIFY(pending->aborted && !browser.dialog->isVisible());
-    QTRY_VERIFY(browser.dialog.isNull());
-    installCharts(browser.app, browser.window);
-    emit browser.app.windowRequested("music-charts");
-    QVERIFY(!browser.window.findChild<QDialog *>("musicCharts"));
+    QVERIFY(pending->aborted && !browser.load->isEnabled());
+    QVERIFY(!browser.consent->isChecked());
     browser.store.setSetting("incognito", false);
-    emit browser.app.windowRequested("music-charts");
-    emit browser.app.windowRequested("music-charts");
-    QCOMPARE(browser.window.findChildren<QDialog *>("musicCharts").size(), 1);
-    auto *dialog = browser.window.findChild<QDialog *>("musicCharts");
-    QVERIFY(dialog->isVisible());
+    QVERIFY(!browser.consent->isChecked());
+    browser.loadApple();
+    pending = browser.network->reply;
     const auto newProfile = browser.store.addProfile("Test profile");
     QVERIFY(browser.store.switchProfile(newProfile));
-    QVERIFY(!dialog->isVisible());
+    QVERIFY(pending->aborted && !browser.consent->isChecked() && !browser.load->isEnabled());
     QVERIFY(!browser.store.setting("music/chartChoices").isValid());
 }
 
 void ChartsTest::proxyAndBounds() {
     Browser browser;
-    browser.dialog->close();
-    QTRY_VERIFY(browser.dialog.isNull());
     browser.store.setSetting("network/proxyPort", 0);
     browser.store.setSetting("network/proxyEnabled", true);
-    auto *network = new Fixtures;
-    browser.dialog = charts::open(browser.app, browser.window, std::unique_ptr<Fixtures>(network));
-    auto *load = browser.dialog->findChild<QPushButton *>("chartLoad");
+    auto *network = browser.network;
+    auto *load = browser.load;
     QVERIFY(!load->isEnabled());
-    QVERIFY(browser.dialog->findChild<QLabel *>("chartStatus")->text().contains("proxy"));
+    QVERIFY(browser.status->text().contains("proxy"));
     browser.store.setSetting("network/proxyPort", 9031);
-    QTRY_VERIFY(browser.dialog.isNull());
-    network = new Fixtures;
-    browser.dialog = charts::open(browser.app, browser.window, std::unique_ptr<Fixtures>(network));
-    browser.dialog->findChild<QComboBox *>("chartProvider")->setCurrentIndex(2);
-    browser.dialog->findChild<QCheckBox *>("chartConsent")->click();
-    load = browser.dialog->findChild<QPushButton *>("chartLoad");
-    load->click();
+    QVERIFY(load->isEnabled());
+    browser.loadApple();
     QCOMPARE(network->proxy().type(), QNetworkProxy::Socks5Proxy);
     QCOMPARE(network->proxy().port(), 9031);
     network->reply->respond(QByteArray(byteLimit(Feed::Apple) + 1, 'x'));
     QVERIFY(network->reply->aborted);
-    QVERIFY(browser.dialog->findChild<QLabel *>("chartStatus")->text().contains("size"));
+    QVERIFY(browser.status->text().contains("size"));
     load->click();
     network->reply->respond(apple(), "text/html");
-    QVERIFY(browser.dialog->findChild<QLabel *>("chartStatus")->text().contains("Could not"));
+    QVERIFY(browser.status->text().contains("Could not"));
     load->click();
     network->reply->respond(apple(), "application/json", 429);
     load->click();
     QCOMPARE(network->requests.size(), 3);
-    QVERIFY(browser.dialog->findChild<QLabel *>("chartStatus")->text().contains("limiting"));
+    QVERIFY(browser.status->text().contains("limiting"));
     browser.store.setSetting("network/proxyEnabled", false);
-    QTRY_VERIFY(browser.dialog.isNull());
+    QVERIFY(!load->isEnabled() && !browser.consent->isChecked());
 }
 
 void ChartsTest::nativePlaylistRoute() {
@@ -389,6 +391,15 @@ void ChartsTest::nativePlaylistRoute() {
     QTRY_COMPARE(requested.size(), 3);
     playlist.extra.insert("isListed", true);
     data.extra["playlist"] = playlist.toJson();
+    QSignalSpy canceled(&browser.app, &App::cancelRequested);
+    browser.page->hide();
+    QCOMPARE(canceled.size(), 1);
+    QCOMPARE(canceled.first().first(), requested.last().first());
+    browser.page->show();
+    emit browser.app.queryFinished(requested.last().first().toULongLong(), data);
+    QVERIFY(pages.isEmpty());
+    browser.load->click();
+    QTRY_COMPARE(requested.size(), 4);
     emit browser.app.queryFinished(requested.last().first().toULongLong(), data);
     QCOMPARE(pages.size(), 1);
     QCOMPARE(pages.first().first().value<Page>(), Page::Details);

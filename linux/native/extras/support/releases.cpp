@@ -1,6 +1,8 @@
 #include "models.h"
+#include "package.h"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QMap>
 #include <QRegularExpression>
 #include <QSysInfo>
@@ -77,6 +79,38 @@ QString linuxAsset() {
     return {};
 }
 
+QString systemAsset() {
+    if (QSysInfo::buildCpuArchitecture() != "x86_64")
+        return {};
+    if (QSysInfo::productType() == "arch" || QFileInfo::exists("/etc/arch-release"))
+        return QStringLiteral("videre-linux-arch-x64.tar.gz");
+    if (QSysInfo::productType() == "ubuntu")
+        return linuxAsset();
+    return {};
+}
+
+std::optional<Package> packageFor(const Release &release, const QString &asset) {
+    if (!release.newer || !parse(release.version) ||
+        (asset != "videre-linux-x64.tar.gz" && asset != "videre-linux-arch-x64.tar.gz"))
+        return std::nullopt;
+    const auto url = QStringLiteral("https://github.com/DVBeckwitt/Videre/releases/download/v")
+                     + release.version + "/" + asset;
+    std::optional<Package> match;
+    for (const auto &entry : release.assets) {
+        const auto file = entry.toObject();
+        if (file.value("name") != asset)
+            continue;
+        const auto size = file.value("size").toInt();
+        const auto digest = file.value("digest").toString();
+        static const QRegularExpression sha256(R"(\Asha256:[0-9a-f]{64}\z)");
+        if (match || file.value("state") != "uploaded" || file.value("browser_download_url") != url ||
+            size <= 0 || size > archiveLimit || !sha256.match(digest).hasMatch())
+            return std::nullopt;
+        match = Package{asset, QUrl(url), QByteArray::fromHex(digest.mid(7).toLatin1()), size};
+    }
+    return match;
+}
+
 QUrl releasesEndpoint(const QString &installed) {
     const auto current = parse(installed.section('+', 0, 0));
     if (!current || linuxAsset().isEmpty())
@@ -93,7 +127,7 @@ std::optional<Release> latest(const QJsonDocument &response, const QString &inst
         return std::nullopt;
     const auto releases = current->stable ? QJsonArray{response.object()} : response.array();
     std::optional<Version> best;
-    QString name;
+    Release result;
     for (const auto &entry : releases) {
         const auto release = entry.toObject();
         const auto tag = release.value("tag_name").toString();
@@ -105,11 +139,11 @@ std::optional<Release> latest(const QJsonDocument &response, const QString &inst
             !uploaded(release.value("assets").toArray(), asset))
             continue;
         best = candidate;
-        name = tag.mid(1);
+        result = {tag.mid(1), *candidate > *current, release.value("assets").toArray()};
     }
     if (!best)
         return std::nullopt;
-    return Release{name, *best > *current};
+    return result;
 }
 
 QVariantMap Update::toMap(const QString &installed) const {

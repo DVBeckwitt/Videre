@@ -1,12 +1,14 @@
 #include "core/app.h"
 #include "extras/support/internal.h"
 #include "extras/support/models.h"
+#include "extras/support/package.h"
 #include "extras/support/picture.h"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QFile>
 #include <QLabel>
@@ -47,6 +49,19 @@ QJsonObject created(int issue) {
     return {{"status", "created"}, {"issueNumber", issue}, {"issueUrl", issueUrl(issue).toString()}};
 }
 
+const QString downloadBase = "https://github.com/DVBeckwitt/Videre/releases/download/";
+const QByteArray packageBody = QByteArray::fromHex("1f8b0800000080ff");
+const Package testPackage{
+    "videre-linux-x64.tar.gz", QUrl(downloadBase + "v2.0.0/videre-linux-x64.tar.gz"),
+    QCryptographicHash::hash(packageBody, QCryptographicHash::Sha256), int(packageBody.size())};
+
+QJsonObject packageAsset(const QString &name, const QByteArray &payload, const QString &tag = "v2.0.0") {
+    const auto hash = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
+    return {{"name", name}, {"state", "uploaded"}, {"size", payload.size()},
+            {"browser_download_url", downloadBase + tag + "/" + name},
+            {"digest", "sha256:" + QString::fromLatin1(hash.toHex())}};
+}
+
 struct Fixture {
     int status = 200;
     int retry = 0;
@@ -55,6 +70,7 @@ struct Fixture {
     QList<QNetworkRequest> requests;
     QList<QByteArray> sent;
     QList<QNetworkProxy> proxies;
+    QList<QUrl> redirects;
     int aborted = 0;
 
     Network settings();
@@ -66,7 +82,13 @@ public:
         : QNetworkReply(parent), fixture(fixture), body(fixture.body) {
         setRequest(request);
         setUrl(request.url());
-        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, fixture.status);
+        if (fixture.redirects.isEmpty()) {
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, fixture.status);
+        } else {
+            body.clear();
+            setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 302);
+            setAttribute(QNetworkRequest::RedirectionTargetAttribute, fixture.redirects.takeFirst());
+        }
         setRawHeader("Retry-After", QByteArray::number(fixture.retry));
         open(QIODevice::ReadOnly | QIODevice::Unbuffered);
         if (!fixture.hold)
@@ -384,6 +406,7 @@ private slots:
         const auto upgrade = latest(QJsonDocument(published), "1.9.9");
         QVERIFY(upgrade && upgrade->newer);
         QCOMPARE(upgrade->version, "1.10.0");
+        QCOMPARE(upgrade->assets, published.value("assets").toArray());
 
         auto mixed = release("v1.10.0", other);
         auto assets = mixed.value("assets").toArray();
@@ -437,6 +460,140 @@ private slots:
         best = latest(QJsonDocument(stable), "2.0.0-beta.10");
         QVERIFY(best && best->newer);
         QCOMPARE(best->version, "2.0.0");
+    }
+
+    void matchesExactPublishedPackage() {
+        const QString arch = "videre-linux-arch-x64.tar.gz";
+        const auto ubuntu = packageAsset(testPackage.name, packageBody);
+        const auto alternate = packageAsset(arch, "Arch");
+        const Release both{"2.0.0", true, {alternate, ubuntu}};
+        const auto selected = packageFor(both, testPackage.name);
+        QVERIFY(selected);
+        QCOMPARE(selected->name, testPackage.name);
+        QCOMPARE(selected->url, testPackage.url);
+        QCOMPARE(selected->size, testPackage.size);
+        QCOMPARE(selected->sha256, testPackage.sha256);
+        const auto other = packageFor(both, arch);
+        QVERIFY(other);
+        QCOMPARE(other->name, arch);
+        QCOMPARE(other->sha256, QCryptographicHash::hash("Arch", QCryptographicHash::Sha256));
+        QVERIFY(!packageFor({"2.0.0", false, {ubuntu}}, testPackage.name));
+        QVERIFY(!packageFor({"2.0.0", true, {ubuntu}}, arch));
+        QVERIFY(!packageFor({"2.0.0", true, {ubuntu, ubuntu}}, testPackage.name));
+        QVERIFY(!packageFor({"2.0.1", true, {ubuntu}}, testPackage.name));
+        const QString unknown = "videre-linux-arm64.tar.gz";
+        QVERIFY(!packageFor({"2.0.0", true, {packageAsset(unknown, packageBody)}}, unknown));
+        auto rejects = [&](const QString &key, const QJsonValue &value) {
+            auto file = ubuntu;
+            file[key] = value;
+            return !packageFor({"2.0.0", true, {file}}, testPackage.name);
+        };
+        QVERIFY(rejects("state", "new"));
+        QVERIFY(rejects("browser_download_url", "https://example.test/archive"));
+        QVERIFY(rejects("browser_download_url", testPackage.url.toString() + "?other=1"));
+        QVERIFY(rejects("browser_download_url", downloadBase + "v2.0.0/" + arch));
+        QVERIFY(rejects("digest", QJsonValue::Undefined));
+        QVERIFY(rejects("digest", "sha256:abcdef"));
+        QVERIFY(rejects("digest", "sha256:" + QString(64, 'x')));
+        QVERIFY(rejects("digest", "sha512:" + QString(64, '0')));
+        QVERIFY(rejects("size", 0));
+        QVERIFY(rejects("size", archiveLimit + 1));
+    }
+
+    void downloadFollowsReleaseRedirectWithProfileProxy() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        store.setSetting("network/proxyEnabled", true);
+        store.setSetting("network/proxyPort", 9050);
+        const QUrl target("https://release-assets.githubusercontent.com/download/file?signature=example");
+        Fixture fixture;
+        fixture.body = packageBody;
+        fixture.redirects = {target};
+        auto *job = new Request(store, fixture.settings(), this);
+        QSignalSpy done(job, &Request::finished);
+        QSignalSpy progress(job, &Request::progress);
+        job->download(testPackage);
+        QTRY_COMPARE(done.count(), 1);
+        const auto response = done.first().first().value<Response>();
+        QCOMPARE(response.failure, Failure::None);
+        QCOMPARE(response.httpStatus, 200);
+        QCOMPARE(response.archive, packageBody);
+        QVERIFY(!progress.isEmpty());
+        QCOMPARE(progress.last().first().toLongLong(), packageBody.size());
+        QCOMPARE(fixture.requests.size(), 2);
+        QCOMPARE(fixture.requests.first().url(), testPackage.url);
+        QCOMPARE(fixture.requests.last().url(), target);
+        for (int i = 0; i < fixture.requests.size(); ++i) {
+            const auto &request = fixture.requests.at(i);
+            QCOMPARE(fixture.proxies.at(i).type(), QNetworkProxy::Socks5Proxy);
+            QCOMPARE(fixture.proxies.at(i).port(), 9050);
+            QVERIFY(fixture.sent.at(i).isEmpty());
+            QCOMPARE(request.rawHeader("Accept"), "application/octet-stream");
+            QCOMPARE(request.rawHeader("Accept-Encoding"), "identity");
+            QVERIFY(!request.hasRawHeader("Authorization"));
+            QVERIFY(!request.hasRawHeader("Cookie"));
+            QCOMPARE(request.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+                     int(QNetworkRequest::ManualRedirectPolicy));
+            for (const auto attribute : {QNetworkRequest::CookieLoadControlAttribute,
+                                         QNetworkRequest::CookieSaveControlAttribute,
+                                         QNetworkRequest::AuthenticationReuseAttribute})
+                QCOMPARE(request.attribute(attribute).toInt(), int(QNetworkRequest::Manual));
+        }
+    }
+
+    void downloadRejectsUnexpectedRoutes() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        auto rejected = [&](const Package &package, const QList<QUrl> &redirects, int requestCount) {
+            Fixture fixture;
+            fixture.body = packageBody;
+            fixture.redirects = redirects;
+            auto *job = new Request(store, fixture.settings(), this);
+            QSignalSpy done(job, &Request::finished);
+            job->download(package);
+            QTRY_COMPARE(done.count(), 1);
+            QCOMPARE(fixture.requests.size(), requestCount);
+            const auto response = done.first().first().value<Response>();
+            QCOMPARE(response.failure, Failure::Invalid);
+            QVERIFY(response.archive.isEmpty());
+        };
+        auto package = testPackage;
+        package.url.setUserInfo("username:password");
+        rejected(package, {}, 0);
+        package = testPackage;
+        package.url.setPort(8443);
+        rejected(package, {}, 0);
+        for (const auto *url : {"https://example.test/file", "http://release-assets.githubusercontent.com/file",
+                                "https://user@release-assets.githubusercontent.com/file",
+                                "https://release-assets.githubusercontent.com:8443/file"})
+            rejected(testPackage, {QUrl(url)}, 1);
+        const QUrl allowed("https://objects.githubusercontent.com/file");
+        rejected(testPackage, {allowed, allowed}, 2);
+    }
+
+    void downloadRequiresExactLengthAndCancelsOnProxyChange() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        Fixture fixture;
+        for (const auto &body : {packageBody.chopped(1), packageBody + "!"}) {
+            fixture.body = body;
+            auto *job = new Request(store, fixture.settings(), this);
+            QSignalSpy done(job, &Request::finished);
+            job->download(testPackage);
+            QTRY_COMPARE(done.count(), 1);
+            const auto response = done.first().first().value<Response>();
+            QCOMPARE(response.failure, Failure::Invalid);
+            QVERIFY(response.archive.isEmpty());
+        }
+        fixture.hold = true;
+        const auto aborted = fixture.aborted;
+        auto *job = new Request(store, fixture.settings(), this);
+        QSignalSpy done(job, &Request::finished);
+        job->download(testPackage);
+        store.setSetting("network/proxyEnabled", true);
+        QCOMPARE(done.count(), 1);
+        QCOMPARE(done.first().first().value<Response>().failure, Failure::RouteChanged);
+        QCOMPARE(fixture.aborted, aborted + 1);
     }
 
     void checkCadence() {
@@ -759,6 +916,79 @@ private slots:
         QCOMPARE(fixture.sent.size(), 3);
         QCOMPARE(fixture.sent[0], fixture.sent[1]);
         QCOMPARE(fixture.sent[0], fixture.sent[2]);
+    }
+
+    void updateAlertOpensTheCorrectProfileAndCanBeDismissed() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        const auto original = store.profileId();
+        const auto other = store.addProfile("Other");
+        const Update previous{QDateTime::currentDateTimeUtc(), "999.0.0", false};
+        store.setSetting(statusKey, previous.toMap(installed));
+        window.show();
+        support::attach(app, window, fixture.settings());
+        auto *review = window.findChild<QPushButton *>("reviewUpdate");
+        auto *later = window.findChild<QPushButton *>("remindLater");
+        QVERIFY(review && later && review->isVisible() && later->isVisible());
+        QVERIFY(store.switchProfile(other));
+        QVERIFY(!review->isVisible());
+        QVERIFY(store.switchProfile(original));
+        QVERIFY(review->isVisible());
+        review->click();
+        auto *dialog = QApplication::activeModalWidget();
+        QVERIFY(dialog && dialog->objectName() == "updatesDialog");
+        QVERIFY(dialog->findChild<QLabel *>("updateResult")->text().contains("999.0.0"));
+        dialog->close();
+        QVERIFY(review->isVisible());
+        later->click();
+        QVERIFY(!review->isVisible());
+        QVERIFY(fixture.requests.isEmpty());
+    }
+
+    void installerRequiresFreshMetadataAndValidArchive() {
+        QTemporaryDir folder;
+        Store store(folder.path());
+        App app(store);
+        Fixture fixture;
+        QMainWindow window;
+        const Update previous{QDateTime::currentDateTimeUtc(), "999.0.0", false};
+        store.setSetting(statusKey, previous.toMap(installed));
+        window.show();
+        support::attach(app, window, fixture.settings());
+        emit app.windowRequested("updates");
+        auto *panel = QApplication::activeModalWidget();
+        QVERIFY(panel);
+        auto *install = panel->findChild<QPushButton *>("downloadUpdate");
+        auto *check = panel->findChild<QPushButton *>("checkUpdates");
+        auto *result = panel->findChild<QLabel *>("updateResult");
+        QVERIFY(install && check && result);
+        QCOMPARE(install->isVisible(), !systemAsset().isEmpty());
+        if (systemAsset().isEmpty())
+            return;
+        fixture.body = QJsonDocument(release("v999.0.1")).toJson();
+        install->click();
+        QVERIFY(!check->isEnabled());
+        QTRY_VERIFY(check->isEnabled());
+        QCOMPARE(fixture.requests.size(), 1);
+        QVERIFY(result->text().contains("Check for updates again"));
+
+        auto metadata = release("v999.0.0");
+        metadata["assets"] = QJsonArray{packageAsset(systemAsset(), packageBody, "v999.0.0")};
+        fixture.body = QJsonDocument(metadata).toJson();
+        install->click();
+        fixture.body = QByteArray(packageBody.size(), 'x');
+        QTRY_VERIFY(check->isEnabled());
+        QCOMPARE(fixture.requests.size(), 3);
+        QVERIFY(result->text().contains("unchanged"));
+        fixture.hold = true;
+        install->click();
+        QVERIFY(!check->isEnabled());
+        install->click();
+        QVERIFY(check->isEnabled());
+        QCOMPARE(fixture.requests.size(), 4);
     }
 
     void updatesAndIsolation() {

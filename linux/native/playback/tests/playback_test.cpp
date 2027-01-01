@@ -440,8 +440,9 @@ private slots:
         second.id = "second";
         p.app.playQueue({first, second});
         emit p.app.pauseRequested(true);
-        enum class Dismiss { Gear, Escape, Next, Stop };
-        for (auto by : {Dismiss::Gear, Dismiss::Escape, Dismiss::Next, Dismiss::Stop}) {
+        enum class Dismiss { Gear, Escape, Close, CloseSubmenu, Next, Stop };
+        for (auto by : {Dismiss::Gear, Dismiss::Escape, Dismiss::Close, Dismiss::CloseSubmenu,
+                        Dismiss::Next, Dismiss::Stop}) {
             QTRY_VERIFY(p.app.state().hasVideo && p.app.state().seekable);
             video->showControls();
             QVERIFY(video->isAncestorOf(options));
@@ -463,6 +464,25 @@ private slots:
             case Dismiss::Escape:
                 QTest::keyClick(panel, Qt::Key_Escape);
                 break;
+            case Dismiss::Close:
+            case Dismiss::CloseSubmenu: {
+                auto *close = panel->findChild<QToolButton *>("videoSettingsClose");
+                QVERIFY(close && close->isVisible());
+                if (by == Dismiss::CloseSubmenu) {
+                    const auto rows = panel->findChildren<QAbstractButton *>();
+                    const auto speed = std::find_if(rows.cbegin(), rows.cend(), [](auto *row) {
+                        return row->text() == "Playback speed";
+                    });
+                    QVERIFY(speed != rows.cend());
+                    (*speed)->click();
+                    auto *back = panel->findChild<QAbstractButton *>("videoSettingsBack");
+                    QVERIFY(back && back->isVisible());
+                    QVERIFY(!back->geometry().intersects(close->geometry()));
+                }
+                QCOMPARE(panel->childAt(close->geometry().center()), close);
+                QTest::mouseClick(close, Qt::LeftButton);
+                break;
+            }
             case Dismiss::Next:
                 p.app.next();
                 emit p.app.pauseRequested(true);
@@ -563,6 +583,13 @@ private slots:
         p.store.setSetting("skipStep", 20);
         QVERIFY(labels().contains("Back 15 seconds"));
         QVERIFY(labels().contains("Forward 30 seconds"));
+        auto *close = pip->findChild<QToolButton *>("exitDetached");
+        QVERIFY(close && close->isVisible());
+        QCOMPARE(close->accessibleName(), "Close picture in picture");
+        QTest::mouseClick(close, Qt::LeftButton);
+        QVERIFY(!video->isPictureInPicture());
+        QVERIFY(!pip->isVisible());
+        QCOMPARE(p.app.state().status, PlaybackStatus::Paused);
     }
 
     void startupPublishesOnlyChangedProperties_data() {

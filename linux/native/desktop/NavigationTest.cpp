@@ -295,10 +295,17 @@ private slots:
     void sidebarSectionsAndTouchTargets() {
         applyTheme("dark");
         Sidebar side;
+        auto *brand = side.findChild<QToolButton *>("sidebarBrand");
+        QSignalSpy home(&side, &Sidebar::homeRequested);
         side.setCompact(false);
         side.resize(218, 768);
         side.show();
         QApplication::processEvents();
+        QVERIFY(brand && brand->isVisible());
+        QCOMPARE(brand->toolTip(), "Home");
+        QTest::mouseClick(brand, Qt::LeftButton);
+        QCOMPARE(home.size(), 1);
+        QVERIFY(!brand->hasFocus());
         const auto headings = side.findChildren<QLabel *>("sidebarSection");
         QCOMPARE(headings.size(), 3);
         for (const auto *heading : headings) {
@@ -312,6 +319,7 @@ private slots:
             QVERIFY(button->width() >= button->sizeHint().width());
         }
         side.setCompact(true);
+        QVERIFY(brand->isHidden());
         for (const auto *heading : headings)
             QVERIFY(heading->isHidden());
         side.setCompact(false);
@@ -544,8 +552,9 @@ private slots:
         header.show();
         QVERIFY(QTest::qWaitForWindowActive(&header));
         QSignalSpy toggle(&header, &Header::toggleSidebarRequested);
+        QSignalSpy home(&header, &Header::homeRequested);
         auto *menu = header.findChild<QToolButton *>("headerToggleSidebar");
-        auto *brand = header.findChild<QWidget *>("headerBrand");
+        auto *brand = header.findChild<QToolButton *>("headerBrand");
         auto *search = header.findChild<QLineEdit *>("search");
         auto *back = header.findChild<QToolButton *>("back");
         QVERIFY(menu && brand && search && back);
@@ -577,6 +586,17 @@ private slots:
         QTest::keyClick(menu, Qt::Key_Return);
         QCOMPARE(toggle.size(), 1);
         QTest::keyClick(menu, Qt::Key_Tab);
+        QCOMPARE(QApplication::focusWidget(), brand);
+        QCOMPARE(brand->toolTip(), "Home");
+        QTest::keyClick(brand, Qt::Key_Return);
+        QCOMPARE(home.size(), 1);
+        header.setMusic(true);
+        QCOMPARE(brand->toolTip(), "Music home");
+        QVERIFY(brand->accessibleName().contains(brand->toolTip()));
+        QTest::keyClick(brand, Qt::Key_Space);
+        QCOMPARE(home.size(), 2);
+        QVERIFY(brand->hasFocus());
+        QTest::keyClick(brand, Qt::Key_Tab);
         QCOMPARE(QApplication::focusWidget(), back);
         QTest::keyClick(back, Qt::Key_Tab);
         QCOMPARE(QApplication::focusWidget(), search);

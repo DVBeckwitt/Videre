@@ -587,6 +587,52 @@ private slots:
         QVERIFY(store.setting("accountSessionBindings").toMap().isEmpty());
     }
 
+    void tokenSignInRespectsAccountAndProxy_data() {
+        QTest::addColumn<QUrl>("url");
+        QTest::addColumn<bool>("proxy");
+        QTest::newRow("self-hosted") << QUrl("https://first.example/invidious") << false;
+        QTest::newRow("NerdVPN") << QUrl("https://invidious.nerdvpn.de") << false;
+        QTest::newRow("proxied") << QUrl("https://first.example") << true;
+    }
+
+    void tokenSignInRespectsAccountAndProxy() {
+        QFETCH(QUrl, url);
+        QFETCH(bool, proxy);
+        QTemporaryDir root;
+        Store store(root.path());
+        auto instance = account("first");
+        instance.url = url;
+        store.setInstances({instance});
+        store.setSetting("network/proxyEnabled", proxy);
+        Accounts accounts(store);
+        inspectEditor(accounts, [&](QDialog &editor, QPushButton &) {
+            auto *open = editor.findChild<QPushButton *>("tokenSignIn");
+            QVERIFY(open && open->isVisible() && open->isEnabled());
+            QTimer::singleShot(0, &editor, [&] {
+                auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                QVERIFY(dialog && dialog != &editor);
+                const auto close = qScopeGuard([dialog] { dialog->reject(); });
+                auto *entry = dialog->findChild<QLineEdit *>("accountToken");
+                auto *submit = dialog->findChild<QPushButton *>("submitToken");
+                auto *browser = dialog->findChild<QPushButton *>("browserSignIn");
+                auto *remember = dialog->findChild<QCheckBox *>("rememberSignIn");
+                QVERIFY(entry && submit && browser && remember);
+                QCOMPARE(entry->echoMode(), QLineEdit::Password);
+                QVERIFY(!remember->isChecked() && !submit->isEnabled());
+                QCOMPARE(browser->isVisible(), !proxy);
+                entry->setText("invalid token");
+                QVERIFY(!submit->isEnabled());
+                entry->setText("fixture-token");
+                QVERIFY(submit->isEnabled());
+            });
+            open->click();
+            QVERIFY(!accounts.authenticatedClient(instance));
+            QVERIFY(accounts.headers(instance).isEmpty());
+            store.setSetting("incognito", true);
+            QVERIFY(!open->isEnabled());
+        });
+    }
+
     void addWithEnterStagesOnly() {
         QTemporaryDir root;
         Store store(root.path());

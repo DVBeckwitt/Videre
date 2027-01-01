@@ -1423,7 +1423,7 @@ private slots:
             check("Edit video interests…", "watch-interests", route == "home");
             check("Edit music interests…", "music-interests", route == "music");
             check("Listening statistics…", "music-stats", route == "music");
-            check("Charts…", "music-charts", route == "music");
+            check("Top charts", "music-charts", route == "music");
             check("Playlist tools…", "playlist-tools", playlists);
             check("Saved queues…", "saved-queues", route == "music" || playlists);
             check("Share queue…", "shared-queue", route == "music" || playlists);

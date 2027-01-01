@@ -1761,7 +1761,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
     const bool playlists = id == "playlists" || id.startsWith("playlist:");
     if (id == "music") {
         command(tr("Listening statistics…"), "music-stats");
-        command(tr("Charts…"), "music-charts");
+        command(tr("Top charts"), "music-charts");
         command(tr("Choose starter artists…"), "starter-artists");
     }
     if (playlists) {

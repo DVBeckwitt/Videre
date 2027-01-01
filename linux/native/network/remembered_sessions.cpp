@@ -172,13 +172,17 @@ void RememberedSessions::remember(const Instance &instance, const QByteArray &pa
         finished(id, tr("Signed in for this session. This instance did not issue a persistent sign-in."));
         return;
     }
-    const bool provider = providerInstance(instance);
+    auto session = QJsonDocument::fromJson(payload).object();
+    const bool provider = providerInstance(instance) && !session.contains("token");
     QByteArray record = payload;
     if (provider) {
         if (!providerKeyValid(payload))
             return finished(id, tr("Check the API key in NerdVPN preferences."));
         record = QJsonDocument(QJsonObject{{"binding", key}, {"key", QString::fromLatin1(payload)}})
                      .toJson(QJsonDocument::Compact);
+    } else if (session.contains("token")) {
+        session.insert("binding", key);
+        record = QJsonDocument(session).toJson(QJsonDocument::Compact);
     }
     const bool alreadyUsed = store.setting(keyringUsed).toBool();
     try {
@@ -248,6 +252,10 @@ void RememberedSessions::retry(const QString &id) {
     emit statusChanged();
 }
 
+AccountClient *RememberedSessions::createClient(const Instance &instance, QObject *parent) {
+    return factory ? factory(instance, parent) : new AccountClient(instance, parent);
+}
+
 void RememberedSessions::received(const QString &id, quint64 token, bool available, const QByteArray &value) {
     if (operations.value(id).serial != token)
         return;
@@ -257,8 +265,15 @@ void RememberedSessions::received(const QString &id, quint64 token, bool availab
     const auto proxy = profileProxy(store);
     if (!proxy || entryKey(account) != bindings.value(id).toString())
         return forget(id);
-    if (providerInstance(account)) {
-        const auto record = QJsonDocument::fromJson(value).object();
+    auto record = QJsonDocument::fromJson(value).object();
+    QByteArray payload = value;
+    if (record.contains("token")) {
+        if (record.take("binding").toString() != bindings.value(id).toString()) {
+            forget(id);
+            return finished(id, tr("Saved sign-in does not match this account. Sign in again."));
+        }
+        payload = QJsonDocument(record).toJson(QJsonDocument::Compact);
+    } else if (providerInstance(account)) {
         const auto key = record.value("key").toString().toLatin1();
         if (record.value("binding").toString() != bindings.value(id).toString() || !providerKeyValid(key)) {
             forget(id);
@@ -270,8 +285,8 @@ void RememberedSessions::received(const QString &id, quint64 token, bool availab
         emit statusChanged();
         return;
     }
-    auto *client = factory ? factory(account, this) : new AccountClient(account, this);
-    if (value.isEmpty() || !client->restoreSession(value)) {
+    auto *client = createClient(account, this);
+    if (payload.isEmpty() || !client->restoreSession(payload)) {
         client->deleteLater();
         forget(id);
         return finished(id, tr("Saved sign-in unavailable or expired. Sign in again."));

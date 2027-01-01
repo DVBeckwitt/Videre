@@ -81,19 +81,20 @@ class MemoryVault final : public SessionVault {
 
 class VerificationReply final : public QNetworkReply {
   public:
-    VerificationReply(const QNetworkRequest &request, QObject *parent) : QNetworkReply(parent) {
+    VerificationReply(QNetworkAccessManager::Operation operation, const QNetworkRequest &request, QObject *parent)
+        : QNetworkReply(parent) {
         setRequest(request);
-        setOperation(QNetworkAccessManager::GetOperation);
+        setOperation(operation);
         setUrl(request.url());
         open(ReadOnly | Unbuffered);
     }
 
-    void complete(int status) {
+    void complete(int status, const QByteArray &body = "[]") {
         if (isFinished())
             return;
         setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
         setRawHeader("Content-Type", "application/json");
-        data = "[]";
+        data = body;
         setFinished(true);
         emit readyRead();
         emit finished();
@@ -124,6 +125,7 @@ class VerificationReply final : public QNetworkReply {
 struct Verification {
     QList<QNetworkRequest> requests;
     QPointer<VerificationReply> pending;
+    QNetworkAccessManager::Operation expected = QNetworkAccessManager::GetOperation;
 };
 
 class FixtureClient final : public AccountClient {
@@ -132,11 +134,11 @@ class FixtureClient final : public AccountClient {
         : AccountClient(instance, parent), verification(verification) {}
 
   private:
-    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request, QIODevice *) override {
-        if (operation != GetOperation)
+    QNetworkReply *sendScopedRequest(Operation operation, const QNetworkRequest &request, QIODevice *) override {
+        if (operation != verification.expected)
             QTest::qFail("Unexpected account operation", __FILE__, __LINE__);
         verification.requests.append(request);
-        verification.pending = new VerificationReply(request, this);
+        verification.pending = new VerificationReply(operation, request, this);
         return verification.pending;
     }
 
@@ -516,6 +518,84 @@ class RememberedSessionsTest final : public QObject {
         QVERIFY(f.vault.finish(Action::Remove));
         QVERIFY(f.verified.isEmpty());
         QVERIFY(f.verification.requests.isEmpty());
+    }
+
+    void tokenRestoreRequiresVerification_data() {
+        QTest::addColumn<bool>("provider");
+        QTest::addColumn<bool>("wrongBinding");
+        QTest::newRow("self-hosted") << false << false;
+        QTest::newRow("NerdVPN") << true << false;
+        QTest::newRow("self-hosted other profile") << false << true;
+        QTest::newRow("NerdVPN other profile") << true << true;
+    }
+
+    void tokenRestoreRequiresVerification() {
+        QFETCH(bool, provider);
+        QFETCH(bool, wrongBinding);
+        Fixture f;
+        if (provider)
+            f.useProvider();
+        const auto token = QUuid::createUuid().toByteArray(QUuid::Id128);
+        const auto key = testProviderKey();
+        const auto before = f.store.exportProfile();
+        FixtureClient client(f.account, nullptr, f.verification);
+        QStringList results;
+        if (provider)
+            f.verification.expected = QNetworkAccessManager::PostOperation;
+        client.signInWithToken(token, {}, [&](const QString &error) { results.append(error); });
+        if (provider) {
+            QVERIFY(f.verification.pending);
+            QCOMPARE(f.verification.pending->url().path(), "/api/v1/auth/api_key");
+            f.verification.expected = QNetworkAccessManager::GetOperation;
+            const auto record = QJsonObject{{"api_key", QString::fromLatin1(key)}};
+            f.verification.pending->complete(200, QJsonDocument(record).toJson());
+        }
+        QVERIFY(f.verification.pending && f.verification.pending->isRunning());
+        f.verification.pending->complete(200);
+        QCOMPARE(results.size(), 1);
+        QVERIFY(results.first().isEmpty());
+        f.registry->remember(f.account, client.savedSession());
+        QVERIFY(f.vault.finish(Action::Save));
+        QVERIFY(f.store.exportProfile() == before);
+        const auto settings = QJsonDocument::fromVariant(f.store.setting("accountSessionBindings")).toJson();
+        QVERIFY(!settings.contains(token) && !settings.contains(key));
+        if (wrongBinding) {
+            auto record = QJsonDocument::fromJson(f.vault.entries.first()).object();
+            QVERIFY(!record.value("binding").toString().isEmpty());
+            record["binding"] = "other-profile";
+            f.vault.entries.first() = QJsonDocument(record).toJson(QJsonDocument::Compact);
+        }
+        f.registry.reset();
+        f.verification.requests.clear();
+        Accounts accounts(f.store, nullptr, f.vault, f.factory());
+        QVERIFY(f.vault.finish(Action::Read));
+        QVERIFY(!accounts.authenticatedClient(f.account));
+        QVERIFY(accounts.headers(f.account).isEmpty());
+        if (wrongBinding) {
+            QVERIFY(f.verification.requests.isEmpty());
+            QVERIFY(f.vault.finish(Action::Remove));
+            QVERIFY(f.vault.entries.isEmpty());
+            return;
+        }
+        QCOMPARE(f.verification.requests.size(), 1);
+        const auto check = f.verification.requests.first();
+        QVERIFY(check.url().path().endsWith("/api/v1/auth/subscriptions"));
+        QVERIFY(check.rawHeader("Authorization") == "Bearer " + token);
+        QVERIFY(f.verification.pending && f.verification.pending->isRunning());
+        f.verification.pending->complete(200);
+        auto *active = accounts.authenticatedClient(f.account);
+        QVERIFY(active);
+        QVERIFY(!accounts.needsProviderKey(f.account));
+        QVERIFY(!accounts.headers(f.account).contains("Authorization"));
+        QCOMPARE(accounts.headers(f.account).size(), provider ? 1 : 0);
+        if (provider)
+            QVERIFY(accounts.headers(f.account).value("X-Invidious-Token") == key);
+        active->get(QNetworkRequest(check.url()));
+        f.verification.pending->complete(401);
+        QTRY_VERIFY(!accounts.authenticatedClient(f.account));
+        QVERIFY(accounts.headers(f.account).isEmpty());
+        QVERIFY(f.vault.finish(Action::Remove));
+        QVERIFY(f.vault.entries.isEmpty());
     }
 
     void providerRestoresWithoutAccountVerification() {

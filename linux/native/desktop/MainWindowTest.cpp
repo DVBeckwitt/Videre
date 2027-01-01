@@ -80,7 +80,12 @@ struct Fixture {
     QTemporaryDir profile;
     Store store{profile.path()};
     App app{store};
-    Views views{new QWidget, new QWidget, new QWidget, new FakeLibrary, new QWidget, new FakePodcasts};
+    Views views{new QWidget, new QWidget, new QWidget, new FakeLibrary, new QWidget, new FakePodcasts,
+                nullptr, [](App &) {
+                    auto *page = new QWidget;
+                    page->setObjectName("musicCharts");
+                    return page;
+                }};
     std::unique_ptr<QMainWindow> window{createWindow(app, views)};
     QStackedWidget *stack = window->findChild<QStackedWidget *>("pages");
     Catalog *catalog = qobject_cast<Catalog *>(stack->currentWidget());
@@ -650,6 +655,12 @@ private slots:
         QCOMPARE(f.stack->geometry(), before);
         QVERIFY(notice->size().isValid() && !notice->size().isEmpty());
         QVERIFY(notice->parentWidget()->testAttribute(Qt::WA_TransparentForMouseEvents));
+        auto *dismiss = f.window->findChild<QToolButton *>("dismissNotice");
+        QVERIFY(dismiss && dismiss->isVisible());
+        QCOMPARE(f.window->childAt(dismiss->mapTo(f.window.get(), dismiss->rect().center())), dismiss);
+        QTest::mouseClick(dismiss, Qt::LeftButton);
+        QVERIFY(!notice->isVisible() && !dismiss->isVisible());
+        QCOMPARE(f.stack->geometry(), before);
         f.app.notice("Generated confirmation message");
         QApplication::processEvents();
         QVERIFY(notice->height() >= notice->heightForWidth(notice->width()));
@@ -657,6 +668,7 @@ private slots:
         QCOMPARE(f.stack->geometry(), before);
         f.app.notice({});
         QTRY_VERIFY(!notice->isVisible());
+        QVERIFY(!dismiss->isVisible());
         QVERIFY(!notice->parentWidget()->isVisible());
         QCOMPARE(f.stack->geometry(), before);
     }
@@ -812,6 +824,37 @@ private slots:
                 QTest::mouseClick(toggle, Qt::LeftButton);
             }
         }
+    }
+
+    void brandReturnsToTheActiveHome_data() {
+        QTest::addColumn<bool>("music");
+        QTest::newRow("video") << false;
+        QTest::newRow("music over video playback") << true;
+    }
+
+    void brandReturnsToTheActiveHome() {
+        QFETCH(bool, music);
+        Fixture f;
+        f.window->resize(1280, 800);
+        f.store.setSetting("sidebarHidden", true);
+        f.watch("brand000001");
+        if (music)
+            f.submit("quartet", true);
+
+        auto *brand = f.window->findChild<QWidget *>("headerBrand");
+        auto *home = f.window->findChild<QAbstractButton *>(music ? "musicNav-home" : "nav-home");
+        QVERIFY(brand && brand->isVisible() && home && !home->isChecked());
+        QTest::mouseClick(brand, Qt::LeftButton);
+        QVERIFY(home->isChecked());
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        QVERIFY(f.field->text().isEmpty());
+        QCOMPARE(f.app.state().status, PlaybackStatus::Playing);
+        QCOMPARE(f.app.state().item.id, "brand000001");
+        emit f.app.windowRequested("back");
+        if (music)
+            QCOMPARE(f.field->text(), "quartet");
+        else
+            QCOMPARE(f.stack->currentWidget(), f.views.player);
     }
 
     void adaptiveShellAndModuleOwnership() {
@@ -1242,28 +1285,44 @@ private slots:
         QSignalSpy commands(&f.app, &App::windowRequested);
         QSignalSpy queries(&f.app, &App::queryRequested);
         QTest::mouseClick(charts, Qt::LeftButton);
-        QCOMPARE(commands.size(), 1);
-        QCOMPARE(commands.takeFirst().first().toString(), "music-charts");
-        QVERIFY(!charts->isChecked() && !genres->isChecked());
+        QVERIFY(commands.isEmpty());
+        QVERIFY(charts->isChecked() && !genres->isChecked());
+        auto *page = f.stack->currentWidget();
+        QCOMPARE(page->objectName(), "musicCharts");
+        QVERIFY(page->isVisible() && !page->isWindow());
+        QVERIFY(!f.window->findChild<QDialog *>("musicCharts"));
+        QVERIFY(!more->isVisible());
+        QVERIFY(!f.window->findChild<QWidget *>("discoveryBar")->isVisible());
+        QTest::mouseClick(charts, Qt::LeftButton);
+        QCOMPARE(f.stack->currentWidget(), page);
         QVERIFY(queries.isEmpty());
+        QTest::keyClick(f.window.get(), Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        QVERIFY(!charts->isChecked() && !genres->isChecked());
         auto *sleep = f.window->findChild<QPushButton *>("musicChoice-1");
         QVERIFY(sleep && sleep->isVisible());
         sleep->click();
         QTRY_COMPARE(queries.size(), 1);
         QCOMPARE(queries.takeFirst().last().value<Query>().text, "sleep music");
         QTest::keyClick(charts, Qt::Key_Return);
-        QCOMPARE(commands.size(), 1);
-        QCOMPARE(commands.takeFirst().first().toString(), "music-charts");
-        QVERIFY(sleep->isChecked() && !charts->isChecked());
+        QVERIFY(commands.isEmpty());
+        QVERIFY(charts->isChecked() && !genres->isChecked());
+        QCOMPARE(f.stack->currentWidget()->objectName(), "musicCharts");
         QVERIFY(queries.isEmpty());
         genres->click();
         QTRY_COMPARE(queries.size(), 1);
-        QVERIFY(genres->isChecked() && charts->isVisible());
+        QVERIFY(genres->isChecked() && !charts->isChecked() && charts->isVisible());
         QVERIFY(!more->isVisible());
         emit f.app.windowRequested("back");
-        QVERIFY(!genres->isChecked() && charts->isVisible());
+        QVERIFY(!genres->isChecked() && charts->isChecked());
+        QCOMPARE(f.stack->currentWidget()->objectName(), "musicCharts");
+        emit f.app.windowRequested("back");
+        QVERIFY(!genres->isChecked() && !charts->isChecked() && charts->isVisible());
         auto *restored = f.window->findChild<QPushButton *>("musicChoice-1");
         QVERIFY(restored && restored->isChecked());
+        QTest::keyClick(f.window.get(), Qt::Key_Right, Qt::AltModifier);
+        QVERIFY(charts->isChecked());
+        QCOMPARE(f.stack->currentWidget()->objectName(), "musicCharts");
         f.app.navigate(Page::Home);
         QVERIFY(!genres->isVisible() && !charts->isVisible());
         QVERIFY(f.app.queue().isEmpty());
@@ -1308,8 +1367,8 @@ private slots:
         QVERIFY(section("Genres") && section("Top charts"));
         QSignalSpy commands(&f.app, &App::windowRequested);
         section("Top charts")->click();
-        QCOMPARE(commands.size(), 1);
-        QCOMPARE(commands.first().first().toString(), "music-charts");
+        QVERIFY(commands.isEmpty());
+        QVERIFY(section("Top charts")->isChecked() && !section("Genres")->isChecked());
         QVERIFY(destination("explore")->isChecked());
         section("Genres")->click();
         QVERIFY(section("Genres")->isChecked());
@@ -2489,13 +2548,32 @@ private slots:
         QVERIFY(first.options.value("authenticated").toBool());
     }
 
+    void musicChartsMenuSharesTheInlineViewAndHonorsIncognito() {
+        Fixture f;
+        f.app.navigate(Page::Music);
+        QSignalSpy windows(&f.app, &App::windowRequested);
+        emit f.catalog->pageActionRequested("music-charts");
+        QCOMPARE(windows.size(), 1);
+        QCOMPARE(windows.first().first().toString(), "music-charts");
+        auto *page = f.stack->currentWidget();
+        QCOMPARE(page->objectName(), "musicCharts");
+        auto *charts = f.window->findChild<QAbstractButton *>("musicChartsButton");
+        QVERIFY(charts && charts->isChecked());
+        f.store.setSetting("incognito", true);
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        emit f.catalog->pageActionRequested("music-charts");
+        QCOMPARE(f.stack->currentWidget(), f.catalog);
+        QVERIFY(!page->isVisible());
+        QVERIFY(!f.window->findChild<QDialog *>("musicCharts"));
+    }
+
     void musicToolsRetainTheirPlaylistAndRecording() {
         Fixture f;
         QSignalSpy windows(&f.app, &App::windowRequested);
         QSignalSpy lists(&f.app, &App::playlistToolsRequested);
         QSignalSpy ratings(&f.app, &App::musicRatingRequested);
         f.app.navigate(Page::Music);
-        for (const QString id : {"music-stats", "music-charts", "saved-queues", "shared-queue"}) {
+        for (const QString id : {"music-stats", "saved-queues", "shared-queue"}) {
             emit f.catalog->pageActionRequested(id);
             QCOMPARE(windows.size(), 1);
             QCOMPARE(windows.takeFirst().first().toString(), id);

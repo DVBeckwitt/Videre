@@ -147,6 +147,8 @@ Browser::Browser(App &app, Catalog *view)
     });
     connect(&app, &App::queryFinished, this, &Browser::receive);
     connect(&app, &App::accountSessionChanged, this, [this](const QString &instanceId, bool signedIn) {
+        if (signedIn && !blockedHomeAccount_.isEmpty() && blockedHomeAccount_ == instanceId && !view_->isHidden())
+            return reload();
         if (item_.extra.value("authenticated").toBool() && item_.instanceId == instanceId) {
             clear();
             return;
@@ -204,6 +206,7 @@ void Browser::refreshAccountPage() {
 }
 
 void Browser::cancel() {
+    blockedHomeAccount_.clear();
     if (pendingDiscoveryPage_ || discovery_->hasMore())
         hasPage_ = false;
     pendingDiscoveryPage_ = false;
@@ -474,6 +477,8 @@ void Browser::receive(quint64 id, const Result &result) {
             view_->setMessage(title_, error, true, true);
     };
     if (!result.error.isEmpty()) {
+        if (!hasPage_ && (route_ == "home" || query_.type == QueryType::MusicHome))
+            blockedHomeAccount_ = result.extra.value("requiresSignIn").toString();
         showError(result.error);
         return;
     }

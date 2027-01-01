@@ -59,6 +59,7 @@ private:
     QString collection_;
     QString title_;
     Query query_;
+    QString blockedHomeAccount_;
     quint64 pending_ = 0;
     quint64 preview_ = 0;
     bool music_ = false;

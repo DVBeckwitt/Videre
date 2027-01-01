@@ -37,7 +37,7 @@ To shape your feed, open **For You → Recommendation interests**. Enter one key
 
 On a phone, open **Music → Edit Home → Recommendation interests**. On larger screens, look under **Music → Discover → For you**. Try an artist or genre there. Each profile keeps its Video and Music interests separately. With learning enabled, saved interests influence local ranking and can be used as searches through your selected instance.
 
-Add or switch instances in **Settings → Instances → Manage saved accounts**. Saved logins stay with their original instance. Open **Profiles** from Home or Settings to manage people. Profiles organize a shared device without a PIN.
+Add or switch instances in **Settings → Instances → Manage saved accounts**. Saved logins stay with their original instance. Open **Profiles** from Home or Settings to manage people. On a phone or tablet, press and hold a saved account in **Profiles** to edit its settings without switching accounts. Profiles organize a shared device without a PIN.
 
 When automatic backend fallback is enabled for an instance, Videre tries the selected backend first and can try eligible alternatives on the same account. **Instances** has first choices and ordered backups for Video playback, Music, and Downloads. **Instances → Playback recovery** holds the alternate backend limit and shows the starts and failures Videre uses to rank eligible retries. **Connection help** checks the video API and offers retry, instance switching, or a link to the instance’s video page. [Instance preferences](profiles-and-authentication.md#instances-and-subscription-accounts)
 
@@ -140,7 +140,23 @@ Install the [runtime libraries](#linux-runtime-libraries) for your distribution.
 
 Search for **Videre** in your application launcher. The desktop shortcut starts the app directly and includes actions for Music, Search, Library and Shuffle. Installation applies to the current user. Updating or uninstalling keeps profiles, settings, downloads and local music.
 
-On a new profile, choose **NerdVPN** or **Choco** on Home to add the instance to the list. Both are also in **Quick add** under **Instances and accounts**. For NerdVPN, choose **Apply**, then **API key…**. For Choco, review **Media hosts…** and select the playback servers you trust. Choose **Save** to keep your changes. To use another server, choose **Connect an instance** and enter its address. You can also browse local music without an instance.
+Click the Videre logo or name to return to Home in the current mode. Playback continues. Use **Alt+Left** to go back.
+
+In Music, choose **Top charts** next to **Genres** to browse charts in the same window. Select a chart source and region, then choose the chart to load.
+
+#### Sign in on Linux
+
+Choose **NerdVPN** or **Choco** on Home, or choose **Connect an instance** to add your own HTTPS server. You can also open **Settings → Profile & connections → Manage instances**. Select the server and choose **Apply** before signing in. For Choco, review **Media hosts…** and select the playback servers you trust. Local music works without an instance.
+
+Choose **Sign in with token… → Open browser** and authorize Videre on your server. Return to Videre to check the result. You can also paste a token issued by that server into the masked field. With a proxy enabled, use the token field. Select **Remember this sign-in in the desktop keyring** to keep the account across restarts.
+
+For NerdVPN, enable API access in your server preferences. Token sign-in requests the playback key along with access to your feed, subscriptions, playlists and history. For playback alone, choose **API key…** and enter your NerdVPN key. Choose **Save** when finished.
+
+#### Update Videre on Linux
+
+Open **Settings → Help & support → Check for updates**. Choose **Check now** or enable daily alerts for this profile. Automatic checks start off. When a newer release is available, **Review update…** opens the update dialog. **Later** hides the alert for the rest of this profile session.
+
+On supported Arch Linux and Ubuntu builds, choose **Download and open installer…**. Videre checks the matching archive against the SHA-256 digest published by GitHub and verifies the program version. Confirm **Update** in the installer, then quit and reopen Videre. Official builds replace local customizations and preset suggestions. Saved instances and other profile data stay on this computer. If a matching package is unavailable, use **Copy release link** to review the release.
 
 #### Linux runtime libraries
 

@@ -1,5 +1,6 @@
 #include "client.h"
 #include "models.h"
+#include "package.h"
 #include "network/proxy.h"
 
 #include <QNetworkAccessManager>
@@ -29,6 +30,15 @@ void Request::postFeedback(const QByteArray &body) {
 
 void Request::checkUpdates(const QString &installed) {
     send(releasesEndpoint(installed), {}, 512 * 1024, network.updateTimeoutMs);
+}
+
+void Request::download(const Package &package) {
+    if (package.url.host() != "github.com" || !package.url.userInfo().isEmpty() || package.url.port(443) != 443 ||
+        !package.url.path().startsWith("/DVBeckwitt/Videre/releases/download/") || package.url.hasQuery() ||
+        package.url.hasFragment() || package.size <= 0 || package.size > archiveLimit)
+        return fail(Failure::Invalid);
+    downloading = true;
+    send(package.url, {}, package.size, network.downloadTimeoutMs);
 }
 
 void Request::send(const QUrl &url, const QByteArray &body, int cap, int timeout) {
@@ -61,7 +71,7 @@ void Request::send(const QUrl &url, const QByteArray &body, int cap, int timeout
     request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
     request.setRawHeader("Accept-Encoding", "identity");
     if (body.isEmpty()) {
-        request.setRawHeader("Accept", "application/vnd.github+json");
+        request.setRawHeader("Accept", downloading ? "application/octet-stream" : "application/vnd.github+json");
         request.setRawHeader("User-Agent", "Videre");
         reply = manager->get(request);
     } else {
@@ -84,23 +94,45 @@ void Request::send(const QUrl &url, const QByteArray &body, int cap, int timeout
             fail(Failure::Network);
             return;
         }
+        if (downloading && (status == 302 || status == 307)) {
+            const auto target = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+            if (redirected || target.scheme() != "https" || !target.userInfo().isEmpty() ||
+                target.port(443) != 443 || target.hasFragment() ||
+                (target.host() != "release-assets.githubusercontent.com" &&
+                 target.host() != "objects.githubusercontent.com"))
+                return fail(Failure::Invalid);
+            redirected = true;
+            disconnect(reply, nullptr, this, nullptr);
+            reply->deleteLater();
+            reply = nullptr;
+            bytes.clear();
+            return send(target, {}, limit, network.downloadTimeoutMs);
+        }
         const int wait = reply->rawHeader("Retry-After").toInt();
         Response response;
         response.httpStatus = status;
         if (wait > 0 && wait <= 86400)
             response.retryAfter = wait;
-        if (status == 200 || status == 201)
+        if (downloading) {
+            if (status != 200 || bytes.size() != limit)
+                return fail(Failure::Invalid);
+            response.archive = std::move(bytes);
+        } else if (status == 200 || status == 201)
             response.json = QJsonDocument::fromJson(bytes);
         finish(response);
     });
-    deadline.start(timeout);
+    if (!deadline.isActive())
+        deadline.start(timeout);
 }
 
 bool Request::collect() {
     if (done)
         return false;
-    if (reply->bytesAvailable() > 0)
+    if (reply->bytesAvailable() > 0) {
         bytes.append(reply->read(limit - bytes.size() + 1));
+        if (downloading)
+            emit progress(bytes.size());
+    }
     if (bytes.size() <= limit)
         return true;
     fail(Failure::Invalid);

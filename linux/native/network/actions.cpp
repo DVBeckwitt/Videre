@@ -3,8 +3,6 @@
 #include "network/accounts.h"
 
 #include <QJsonDocument>
-#include <QNetworkCookie>
-#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QRegularExpression>
@@ -128,7 +126,7 @@ public:
         auto *client = accounts.authenticatedClient(instance);
         auto url = instance.url;
         url.setPath(url.path() + "/api/v1/auth/" + requestPlan->path);
-        if (!client || client->cookieJar()->cookiesForUrl(url).isEmpty())
+        if (!client || !client->hasCredentials(url))
             return done(tr("Sign in again before making changes to this account."));
         QNetworkRequest request(url);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);

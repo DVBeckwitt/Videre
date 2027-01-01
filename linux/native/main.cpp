@@ -42,6 +42,7 @@ int run(QApplication &application) {
     videre::installTranslations(application, store);
     videre::App app(store);
     videre::Views views;
+    views.musicCharts = videre::createMusicCharts;
     videre::installNetwork(app);
     videre::installPlayback(app, views);
     videre::installLibrary(app, views);
@@ -83,6 +84,7 @@ int main(int argc, char *argv[]) {
     QCoreApplication::setApplicationVersion(VIDERE_VERSION);
     QGuiApplication::setDesktopFileName(appId);
     QApplication application(argc, argv);
+    videre::installPopupControls(application);
     std::setlocale(LC_NUMERIC, "C");
     application.setWindowIcon(QIcon(":/assets/icon-with-background.png"));
     try {

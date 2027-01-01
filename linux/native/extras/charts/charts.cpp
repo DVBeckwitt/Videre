@@ -44,19 +44,17 @@ struct Cached {
     qint64 expires;
 };
 
-class Dialog final : public QDialog {
+class ChartView final : public QWidget {
 public:
-    Dialog(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network,
-           std::optional<Seed> source = {})
-        : QDialog(&window), app(app), store(app.store()), profile(store.profileId()),
+    ChartView(App &app, std::unique_ptr<QNetworkAccessManager> network,
+              QDialog *parent = nullptr, std::optional<Seed> source = {})
+        : QWidget(parent), dialog(parent), app(app), store(app.store()), profile(store.profileId()),
           manager(std::move(network)), seed(std::move(source)) {
-        setWindowTitle(seed ? tr("Similar songs") : tr("Music charts"));
-        setObjectName(seed ? "similarSongs" : "musicCharts");
-        setAttribute(Qt::WA_DeleteOnClose);
-        auto size = screen()->availableGeometry().size();
-        size.rheight() -= style()->pixelMetric(QStyle::PM_TitleBarHeight);
-        resize(QSize(650, 520).boundedTo(size));
         auto *frame = new QVBoxLayout(this);
+        if (dialog)
+            frame->setContentsMargins(0, 0, 0, 0);
+        else
+            frame->setContentsMargins(12, 8, 12, 8);
         auto *scroll = new QScrollArea;
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidgetResizable(true);
@@ -72,6 +70,12 @@ public:
             preview->setText(tr("Artist  %1\nTitle  %2").arg(seed->artist, seed->title));
             preview->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         } else {
+            setObjectName("musicCharts");
+            setAccessibleName(tr("Top charts"));
+            layout->setSpacing(8);
+            auto *title = note(layout);
+            title->setObjectName("title");
+            title->setText(accessibleName());
             setupProviders(layout);
         }
         description = note(layout);
@@ -79,6 +83,11 @@ public:
                                      : tr("Allow this chart and refreshes"));
         consent->setObjectName("chartConsent");
         layout->addWidget(consent);
+        load = new QPushButton(tr("Load chart"));
+        load->setObjectName("chartLoad");
+        load->setAutoDefault(false);
+        if (!dialog)
+            layout->addWidget(load, 0, Qt::AlignLeading);
         table = new QTreeWidget;
         table->setObjectName("chartRows");
         table->setAccessibleName(seed ? tr("Suggested songs") : tr("Ranked songs"));
@@ -98,12 +107,9 @@ public:
         search->setAutoDefault(false);
         search->setToolTip(tr("Send the selected title and artist to your Music instance."));
         layout->addWidget(search);
+        if (!dialog)
+            layout->addStretch();
         scroll->setWidget(body);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-        load = buttons->addButton(tr("Load chart"), QDialogButtonBox::ActionRole);
-        load->setObjectName("chartLoad");
-        load->setAutoDefault(false);
-        frame->addWidget(buttons);
 
         elapsed.start();
         timeout.setSingleShot(true);
@@ -115,34 +121,44 @@ public:
             }
             updateButtons();
         });
-        connect(load, &QPushButton::clicked, this, &Dialog::request);
-        connect(search, &QPushButton::clicked, this, &Dialog::findSong);
-        connect(table, &QTreeWidget::itemActivated, this, &Dialog::findSong);
-        connect(table, &QTreeWidget::itemSelectionChanged, this, &Dialog::updateButtons);
-        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-        connect(this, &QDialog::finished, this, &Dialog::cancel);
-        connect(&store, &Store::profileAboutToChange, this, &QDialog::reject);
-        connect(&store, &Store::instancesChanged, this, &QDialog::reject);
+        connect(load, &QPushButton::clicked, this, &ChartView::request);
+        connect(search, &QPushButton::clicked, this, &ChartView::findSong);
+        connect(table, &QTreeWidget::itemActivated, this, &ChartView::findSong);
+        connect(table, &QTreeWidget::itemSelectionChanged, this, &ChartView::updateButtons);
+        connect(&store, &Store::profileAboutToChange, this, &ChartView::invalidate);
+        connect(&store, &Store::instancesChanged, this, &ChartView::invalidate);
         connect(&store, &Store::settingChanged, this, [this](const QString &key) {
             if (key == "country" || key == "incognito" || key.startsWith("network/"))
-                reject();
+                invalidate();
         });
-        if (seed) {
+        if (dialog) {
+            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+            buttons->addButton(load, QDialogButtonBox::ActionRole);
+            frame->addWidget(buttons);
+            connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
             connect(&app, &App::queueChanged, this, [this] { updateSuggestions(true); });
             connect(&store, &Store::collectionChanged, this, [this](const QString &name) {
                 if (name == "blockedChannels" || name == "hidden" || name == "ignoredMusic")
-                    reject();
+                    dialog->reject();
             });
             change();
         } else {
-            connect(&app, &App::queryFinished, this, &Dialog::playlistReceived);
+            connect(&app, &App::queryFinished, this, &ChartView::playlistReceived);
             chooseMarket();
         }
     }
 
-    ~Dialog() override { cancel(); }
+    ~ChartView() override { cancel(); }
+
+protected:
+    void hideEvent(QHideEvent *event) override {
+        cancel();
+        updateButtons();
+        QWidget::hideEvent(event);
+    }
 
 private:
+    QDialog *dialog;
     App &app;
     Store &store;
     const QString profile;
@@ -171,6 +187,15 @@ private:
     QPushButton *load;
     QList<Edition> choices;
 
+    void invalidate() {
+        if (dialog)
+            return dialog->reject();
+        cache.clear();
+        chooseMarket();
+        if (manager)
+            manager->clearConnectionCache();
+    }
+
     void setupProviders(QVBoxLayout *layout) {
         auto *form = new QFormLayout;
         form->setRowWrapPolicy(QFormLayout::WrapLongRows);
@@ -188,9 +213,9 @@ private:
             if (providerKey(Provider(provider->itemData(i).toInt())) == saved)
                 provider->setCurrentIndex(i);
 
-        connect(provider, &QComboBox::currentIndexChanged, this, &Dialog::chooseMarket);
-        connect(market, &QComboBox::currentIndexChanged, this, &Dialog::chooseEdition);
-        connect(edition, &QComboBox::currentIndexChanged, this, &Dialog::change);
+        connect(provider, &QComboBox::currentIndexChanged, this, &ChartView::chooseMarket);
+        connect(market, &QComboBox::currentIndexChanged, this, &ChartView::chooseEdition);
+        connect(edition, &QComboBox::currentIndexChanged, this, &ChartView::change);
     }
 
     QComboBox *choice(const QString &name, const QString &label, QFormLayout *form) {
@@ -305,7 +330,8 @@ private:
         item.title = row->text(1) + " " + row->text(2);
         item.extra.insert("music", true);
         app.navigate(Page::Search, item);
-        accept();
+        if (dialog)
+            dialog->accept();
     }
 
     void cancel() {
@@ -346,7 +372,7 @@ private:
         item.isPublic = true;
         item.extra.insert("music", true);
         app.navigate(Page::Details, item);
-        accept();
+        updateButtons();
     }
 
     void playlistReceived(quint64 request, const Result &result) {
@@ -449,8 +475,8 @@ private:
             reply = manager->post(request, body);
         }
         reply->setReadBufferSize(64 * 1024);
-        connect(reply, &QNetworkReply::readyRead, this, &Dialog::read);
-        connect(reply, &QNetworkReply::finished, this, &Dialog::finish);
+        connect(reply, &QNetworkReply::readyRead, this, &ChartView::read);
+        connect(reply, &QNetworkReply::finished, this, &ChartView::finish);
         timeout.start(requestTimeoutMs);
         updateButtons();
     }
@@ -565,10 +591,8 @@ private:
 };
 }
 
-QDialog *open(App &app, QMainWindow &window, std::unique_ptr<QNetworkAccessManager> network) {
-    auto *dialog = new Dialog(app, window, std::move(network));
-    dialog->show();
-    return dialog;
+QWidget *page(App &app, std::unique_ptr<QNetworkAccessManager> network) {
+    return new ChartView(app, std::move(network));
 }
 
 QDialog *similar(App &app, QMainWindow &window, const MediaItem &item,
@@ -580,7 +604,15 @@ QDialog *similar(App &app, QMainWindow &window, const MediaItem &item,
     }
     for (auto *other : window.findChildren<QDialog *>("similarSongs", Qt::FindDirectChildrenOnly))
         other->reject();
-    auto *dialog = new Dialog(app, window, std::move(network), std::move(seed));
+    auto *dialog = new QDialog(&window);
+    dialog->setWindowTitle(QObject::tr("Similar songs"));
+    dialog->setObjectName("similarSongs");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto *layout = new QVBoxLayout(dialog);
+    layout->addWidget(new ChartView(app, std::move(network), dialog, std::move(seed)));
+    auto size = dialog->screen()->availableGeometry().size();
+    size.rheight() -= dialog->style()->pixelMetric(QStyle::PM_TitleBarHeight);
+    dialog->resize(QSize(650, 520).boundedTo(size));
     dialog->show();
     return dialog;
 }
@@ -589,26 +621,13 @@ QDialog *similar(App &app, QMainWindow &window, const MediaItem &item,
 
 namespace videre {
 
+QWidget *createMusicCharts(App &app) {
+    return charts::page(app, {});
+}
+
 void installCharts(App &app, QMainWindow &window) {
     QObject::connect(&PlaybackSources::forApp(app), &PlaybackSources::similarSongsRequested, &window,
                      [&app, &window](const MediaItem &item) { charts::similar(app, window, item, {}); });
-    QObject::connect(&app, &App::windowRequested, &window, [&app, &window](const QString &action) {
-        if (action != "music-charts")
-            return;
-        if (app.store().setting("incognito").toBool()) {
-            app.notice(QObject::tr("Music charts are off in incognito mode."));
-            return;
-        }
-        for (auto *dialog : window.findChildren<QDialog *>("musicCharts", Qt::FindDirectChildrenOnly)) {
-            if (dialog->isVisible()) {
-                dialog->showNormal();
-                dialog->raise();
-                dialog->activateWindow();
-                return;
-            }
-        }
-        charts::open(app, window, {});
-    });
 }
 
 }

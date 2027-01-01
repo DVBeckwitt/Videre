@@ -1,6 +1,7 @@
 #pragma once
 
 #include "settings_icons.h"
+#include "transport_button.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -20,18 +21,22 @@ public:
     VideoSettings(QMenu *menu, QWidget *parent) : QWidget(parent), root_(menu), viewport_(new QWidget(this)) {
         setAttribute(Qt::WA_NoMousePropagation);
         setFocusPolicy(Qt::StrongFocus);
-        setAccessibleName(tr("Video settings"));
+        setAccessibleName(menu->title().isEmpty() ? tr("Video settings") : menu->title());
+        close_->setObjectName("videoSettingsClose");
+        close_->setOverlay(true);
+        close_->installEventFilter(this);
+        connect(close_, &QToolButton::clicked, this, &QWidget::hide);
         connect(menu, &QObject::destroyed, this, &QWidget::hide);
         hide();
     }
 
     QSize sizeHint() const override {
-        int count = int(rows_.size());
+        int count = int(rows_.size()) - (path_.size() > 1 ? 1 : 0);
         if (path_.isEmpty() && root_) {
             for (auto *action : root_->actions())
                 count += action->isVisible() && !action->isSeparator();
         }
-        return {358, qMax(1, count) * preferredRowHeight() + 2 * padding};
+        return {358, headerHeight() + qMax(1, count) * preferredRowHeight() + 2 * padding};
     }
 
 private:
@@ -137,6 +142,7 @@ private:
     };
 
     int preferredRowHeight() const { return qMax(48, fontMetrics().height() + 16); }
+    int headerHeight() const { return qMax(closeSize, fontMetrics().height() + 8); }
 
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
@@ -151,8 +157,13 @@ private:
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(0, 0, 0, 176));
         p.drawRoundedRect(rect(), 12, 12);
-        if (path_.size() > 1)
-            p.fillRect(12, viewport_->y() - 1, width() - 24, 1, QColor(255, 255, 255, 50));
+        if (path_.size() == 1) {
+            const auto title = headerRect_.adjusted(padding, 0, -padding, 0);
+            p.setPen(Qt::white);
+            p.drawText(title, Qt::AlignLeading | Qt::AlignVCenter,
+                       fontMetrics().elidedText(accessibleName(), Qt::ElideRight, title.width()));
+        }
+        p.fillRect(12, viewport_->y() - 1, width() - 24, 1, QColor(255, 255, 255, 50));
     }
 
     void resizeEvent(QResizeEvent *event) override {
@@ -161,16 +172,20 @@ private:
     }
 
     void arrange() {
-        if (rows_.isEmpty())
-            return;
         const bool submenu = path_.size() > 1;
         const int available = qMax(0, height() - 2 * padding);
-        const int minimum = qMin(qMax(32, fontMetrics().height() + 8), available / (submenu ? 2 : 1));
-        rowHeight_ = qBound(minimum, int(available / rows_.size()), preferredRowHeight());
-        const int header = submenu ? rowHeight_ : 0;
+        const int header = qMin(headerHeight(), available / 2);
+        const int side = qMin(closeSize, header);
+        const int edge = qMax(0, width() - side - padding);
+        close_->setFixedSize(side, side);
+        close_->move(isRightToLeft() ? padding : edge, padding + (header - side) / 2);
+        headerRect_ = QStyle::visualRect(layoutDirection(), rect(), {0, padding, edge, header});
         if (submenu)
-            rows_.first()->setGeometry(0, padding, width(), header);
+            rows_.first()->setGeometry(headerRect_);
         viewport_->setGeometry(0, padding + header, width(), available - header);
+        const int count = qMax(1, int(rows_.size()) - (submenu ? 1 : 0));
+        const int minimum = qMin(headerHeight(), viewport_->height());
+        rowHeight_ = qBound(minimum, viewport_->height() / count, preferredRowHeight());
         scrollTo(offset_);
         revealFocus();
         update();
@@ -209,6 +224,7 @@ private:
         Row *initial = nullptr;
         if (!root) {
             auto *back = new Row(menu->menuAction(), false, this);
+            back->setObjectName("videoSettingsBack");
             back->setProperty("back", true);
             back->setAccessibleName(tr("Back"));
             back->setAccessibleDescription(back->text());
@@ -269,16 +285,21 @@ private:
     bool focusNextPrevChild(bool next) override {
         if (!isVisible() || rows_.isEmpty())
             return QWidget::focusNextPrevChild(next);
-        const int count = int(rows_.size());
+        const int count = int(rows_.size()) + 1;
+        const auto buttonAt = [this](int index) -> QAbstractButton * {
+            if (index == rows_.size())
+                return close_;
+            return rows_[index];
+        };
         int at = 0;
-        while (at < count && rows_[at] != focusWidget())
+        while (at < count && buttonAt(at) != focusWidget())
             ++at;
         if (at == count && next)
             at = -1;
         for (int i = 0; i < count; ++i) {
             at = (at + (next ? 1 : count - 1)) % count;
-            if (rows_[at]->isEnabled()) {
-                rows_[at]->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+            if (buttonAt(at)->isEnabled()) {
+                buttonAt(at)->setFocus(next ? Qt::TabFocusReason : Qt::BacktabFocusReason);
                 revealFocus();
                 break;
             }
@@ -302,13 +323,20 @@ private:
                 key->accept();
                 if (event->type() == QEvent::ShortcutOverride)
                     return true;
-                auto *row = static_cast<Row *>(source);
                 if (code == Qt::Key_Escape || code == Qt::Key_Backspace || back)
                     pop();
                 else if (code == Qt::Key_Up || code == Qt::Key_Down)
                     focusNextPrevChild(code == Qt::Key_Down);
-                else if (!key->isAutoRepeat() && (!forward || (row->action() && row->action()->menu())))
-                    row->click();
+                else if (!key->isAutoRepeat()) {
+                    if (source == close_) {
+                        if (!forward)
+                            close_->click();
+                    } else {
+                        auto *row = static_cast<Row *>(source);
+                        if (!forward || (row->action() && row->action()->menu()))
+                            row->click();
+                    }
+                }
                 return true;
             }
         }
@@ -329,8 +357,11 @@ private:
     }
 
     static constexpr int padding = 8;
+    static constexpr int closeSize = 32;
     QPointer<QMenu> root_;
     QWidget *viewport_;
+    TransportButton *close_ = new TransportButton(TransportButton::Close, tr("Close"), this, closeSize);
+    QRect headerRect_;
     QList<QPointer<QMenu>> path_;
     QList<Row *> rows_;
     int rowHeight_ = 48;

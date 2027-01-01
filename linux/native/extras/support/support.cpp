@@ -1,6 +1,7 @@
 #include "diagnostics.h"
 #include "internal.h"
 #include "models.h"
+#include "update_job.h"
 #include "core/app.h"
 
 #include <QApplication>
@@ -14,6 +15,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScreen>
+#include <QStatusBar>
 #include <QStyle>
 #include <QVBoxLayout>
 
@@ -58,6 +60,22 @@ class Support final : public QObject {
 public:
     Support(App &app, QMainWindow &window, const Network &network)
         : QObject(&window), app(app), window(window), network(network), diagnostics(app) {
+        alert = window.statusBar();
+        alert->setSizeGripEnabled(false);
+        alertText = paragraph();
+        alert->addWidget(alertText, 1);
+        auto *review = new QPushButton(tr("Review update…"));
+        review->setObjectName("reviewUpdate");
+        auto *later = new QPushButton(tr("Later"));
+        later->setObjectName("remindLater");
+        later->setIcon(later->style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+        alert->addPermanentWidget(review);
+        alert->addPermanentWidget(later);
+        connect(review, &QPushButton::clicked, this, [this] { emit this->app.windowRequested("updates"); });
+        connect(later, &QPushButton::clicked, this, [this] {
+            dismissed = status.available;
+            alert->hide();
+        });
         idleTimer.setSingleShot(true);
         connect(&idleTimer, &QTimer::timeout, this, [this] {
             const auto now = QDateTime::currentDateTimeUtc();
@@ -79,6 +97,7 @@ public:
         connect(&app.store(), &Store::profileAboutToChange, this, [this] {
             idleTimer.stop();
             cancel();
+            dismissed.clear();
             for (const auto &dialog : {feedback, updates, events, notes})
                 if (dialog)
                     dialog->reject();
@@ -109,9 +128,16 @@ private:
         auto *dialog = create();
         target = dialog;
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        connect(dialog, &QDialog::finished, this, [&target, dialog] {
-            if (target == dialog)
-                target.clear();
+        connect(dialog, &QDialog::finished, this, [this, &target, dialog] {
+            if (target != dialog)
+                return;
+            const bool wasUpdates = dialog == updates;
+            target.clear();
+            if (wasUpdates) {
+                stopDownload();
+                refresh();
+                schedule();
+            }
         });
         if (dialog == updates)
             refresh();
@@ -136,7 +162,7 @@ private:
     }
 
     bool canCheck() const {
-        return automatic && !pending && QGuiApplication::applicationState() == Qt::ApplicationActive &&
+        return automatic && !pending && !job && QGuiApplication::applicationState() == Qt::ApplicationActive &&
                (playback == PlaybackStatus::Stopped || playback == PlaybackStatus::Error) &&
                !releasesEndpoint(installed).isEmpty();
     }
@@ -151,14 +177,14 @@ private:
         auto *dialog = new QDialog(&window);
         dialog->setWindowTitle(tr("Linux updates"));
         dialog->setObjectName("updatesDialog");
-        fitDialog(*dialog, {520, 400});
+        fitDialog(*dialog, {540, 460});
         auto *outer = new QVBoxLayout(dialog);
         auto *panel = scrollPanel(outer);
         panel->addWidget(paragraph(tr("Installed version %1").arg(installed)));
         panel->addWidget(paragraph(
             tr("Videre checks public releases on api.github.com through your configured connection. "
                "It compares versions on this device. No update is downloaded or installed automatically.")));
-        enabled = new QCheckBox(tr("Check daily while idle in this profile"));
+        enabled = new QCheckBox(tr("Show daily update alerts when Videre is idle"));
         enabled->setObjectName("automaticUpdates");
         panel->addWidget(enabled);
         connect(enabled, &QCheckBox::clicked, dialog, [this](bool value) {
@@ -176,6 +202,33 @@ private:
         result = paragraph();
         result->setObjectName("updateResult");
         panel->addWidget(result);
+        details = paragraph(tr("Download the official Linux build and verify its SHA-256 checksum. "
+                               "You’ll confirm installation in Videre. Your profiles and downloads stay on this computer. "
+                               "An official build replaces any custom features and server presets."));
+        panel->addWidget(details);
+        install = new QPushButton(tr("Download and open installer…"));
+        install->setObjectName("downloadUpdate");
+        panel->addWidget(install, 0, Qt::AlignLeft);
+        connect(install, &QPushButton::clicked, dialog, [this] {
+            if (job) {
+                stopDownload();
+                refresh();
+                schedule();
+                return;
+            }
+            idleTimer.stop();
+            job = new UpdateJob(app.store(), network, updates);
+            connect(job, &UpdateJob::progress, result, &QLabel::setText);
+            connect(job, &UpdateJob::finished, this, [this](const QString &message) {
+                job->deleteLater();
+                job = nullptr;
+                refresh();
+                result->setText(message);
+                schedule();
+            });
+            refresh();
+            job->start(status.available);
+        });
         copy = new QPushButton(tr("Copy release link"));
         copy->setObjectName("copyRelease");
         panel->addWidget(copy, 0, Qt::AlignLeft);
@@ -191,13 +244,23 @@ private:
     }
 
     void refresh() {
+        alertText->setText(tr("Videre %1 is available.").arg(status.available));
+        alert->setVisible(!updates && !status.available.isEmpty() && dismissed != status.available);
         if (!updates)
             return;
         const bool supported = !releasesEndpoint(installed).isEmpty();
         enabled->setChecked(automatic);
-        enabled->setEnabled(supported);
-        checkButton->setEnabled(supported && !pending);
-        copy->setVisible(!status.link().isEmpty());
+        enabled->setEnabled(supported && !job);
+        checkButton->setEnabled(supported && !pending && !job);
+        const bool offered = !status.link().isEmpty();
+        const bool supportedPackage = !systemAsset().isEmpty();
+        copy->setVisible(offered && !job);
+        install->setVisible(offered && supportedPackage);
+        install->setEnabled(!pending);
+        install->setText(job ? tr("Cancel download") : tr("Download and open installer…"));
+        details->setVisible(offered && supportedPackage && !job);
+        if (job)
+            return;
         QStringList lines;
         if (!supported)
             lines << tr("No release channel matches this build.");
@@ -211,12 +274,20 @@ private:
             lines << tr("No checks yet.");
         else if (status.available.isEmpty())
             lines << tr("This build is up to date.");
-        if (!status.available.isEmpty())
-            lines << tr("Version %1 is available.").arg(status.available) << status.link().toString();
+        if (offered) {
+            lines << tr("Version %1 is available.").arg(status.available);
+            if (!supportedPackage)
+                lines << tr("Use the release link to find installation options for your system.");
+        }
         if (status.checked.isValid())
             lines << tr("Last checked %1")
                          .arg(QLocale().toString(status.checked.toLocalTime(), QLocale::ShortFormat));
         result->setText(lines.join('\n'));
+    }
+
+    void stopDownload() {
+        delete job;
+        job = nullptr;
     }
 
     void cancel() {
@@ -252,11 +323,7 @@ private:
         if (status.failed)
             diagnostics.updateFailed();
         if (published) {
-            const auto previous = status.available;
             status.available = published->newer ? published->version : QString{};
-            if (background && !status.available.isEmpty() && status.available != previous)
-                app.notice(tr("Videre %1 is available. Open Settings → Updates to view the release.")
-                               .arg(status.available));
         } else if (response.failure == Failure::Proxy)
             failure = tr("Check your proxy settings. No request was sent.");
         else if (response.failure == Failure::Timeout)
@@ -282,6 +349,12 @@ private:
     QPointer<QDialog> notes;
     QPointer<QDialog> feedback;
     QPointer<QDialog> updates;
+    QStatusBar *alert = nullptr;
+    QLabel *alertText = nullptr;
+    QString dismissed;
+    UpdateJob *job = nullptr;
+    QPushButton *install = nullptr;
+    QLabel *details = nullptr;
     QCheckBox *enabled = nullptr;
     QPushButton *checkButton = nullptr;
     QPushButton *copy = nullptr;

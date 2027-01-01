@@ -868,7 +868,8 @@ void VideoSurface::createDetachedWindow()
     });
     pipMaximize_->setObjectName(QStringLiteral("pipMaximize"));
     pipMaximize_->setCheckable(true);
-    addButton(tr("Return to player"), TransportButton::Collapse, &VideoSurface::exitDetached);
+    exitDetached_ = addButton({}, TransportButton::Collapse, &VideoSurface::exitDetached);
+    exitDetached_->setObjectName(QStringLiteral("exitDetached"));
 }
 
 void VideoSurface::updatePipMaximize()
@@ -940,6 +941,10 @@ void VideoSurface::setMode(Mode mode)
         detached_->setObjectName(QStringLiteral("detachedVideo"));
         pipPin_->setVisible(isPictureInPicture());
         pipMaximize_->setVisible(isPictureInPicture());
+        if (isPictureInPicture())
+            exitDetached_->setActionIcon(TransportButton::Close, tr("Close picture in picture"));
+        else
+            exitDetached_->setActionIcon(TransportButton::Collapse, tr("Return to player"));
         if (isFullscreen() || firstPip)
             detached_->setScreen(screen());
         if (isPictureInPicture())

@@ -636,6 +636,7 @@ private:
     Header *header_ = new Header;
     DiscoveryBar *musicMoods_ = new DiscoveryBar(nullptr, "music");
     MusicBar *musicBar_ = new MusicBar(musicMoods_);
+    QWidget *musicCharts_ = nullptr;
     DiscoveryBar *discovery_ = new DiscoveryBar;
     QPushButton *customizeHome_ = new QPushButton(tr("Customize Home…"));
     QStackedWidget *stack_ = new QStackedWidget;
@@ -648,6 +649,7 @@ private:
     Settings *settings_ = nullptr;
     QWidget *noticeArea_ = new QWidget;
     QLabel *notice_ = new QLabel;
+    QToolButton *dismissNotice_ = popupCloseButton(this);
     QTimer noticeTimer_;
     QTimer continueRefresh_;
     std::optional<QStringList> homeTopics_;
@@ -689,6 +691,9 @@ MainWindow::MainWindow(App &app, const Views &views)
     };
     connect(sidebar_, &Sidebar::toggleRequested, this, toggleSidebar);
     connect(header_, &Header::toggleSidebarRequested, this, toggleSidebar);
+    const auto goHome = [this] { openHome(current_.isMusic()); };
+    connect(sidebar_, &Sidebar::homeRequested, this, goHome);
+    connect(header_, &Header::homeRequested, this, goHome);
     connect(header_, &Header::backRequested, this, &MainWindow::back);
     connect(header_, &Header::modeRequested, this, &MainWindow::openHome);
     connect(header_, &Header::searchRequested, this, [this](const QString &text, bool music) {
@@ -887,7 +892,7 @@ void MainWindow::setUpContent() {
     body->addWidget(header_);
     musicMoods_->setObjectName("musicMoods");
     connect(musicBar_, &MusicBar::genresRequested, this, [this] { openMusicDestination("explore"); });
-    connect(musicBar_, &MusicBar::chartsRequested, this, [this] { emit app_.windowRequested("music-charts"); });
+    connect(musicBar_, &MusicBar::chartsRequested, this, [this] { openMusicDestination("charts"); });
     body->addWidget(musicBar_);
     auto *shortcuts = new QHBoxLayout;
     shortcuts->addWidget(discovery_, 1);
@@ -905,8 +910,11 @@ void MainWindow::setUpContent() {
     notice_->setBackgroundRole(QPalette::AlternateBase);
     notice_->setAutoFillBackground(true);
     noticeArea_->hide();
+    dismissNotice_->setObjectName("dismissNotice");
+    dismissNotice_->hide();
     noticeTimer_.setSingleShot(true);
-    connect(&noticeTimer_, &QTimer::timeout, noticeArea_, &QWidget::hide);
+    connect(&noticeTimer_, &QTimer::timeout, this, [this] { notify({}); });
+    connect(dismissNotice_, &QToolButton::clicked, this, [this] { notify({}); });
     auto *pane = new QWidget;
     auto *pages = new QHBoxLayout(pane);
     pages->setSpacing(0);
@@ -930,10 +938,15 @@ void MainWindow::setUpContent() {
     noticeArea_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     noticeArea_->setAttribute(Qt::WA_TransparentForMouseEvents);
     auto *messages = new QVBoxLayout(noticeArea_);
+    messages->setContentsMargins(0, 0, 0, 0);
     messages->addWidget(notice_);
+    auto *noticeRow = new QHBoxLayout;
+    noticeRow->setContentsMargins(8, 0, 8, 8);
+    noticeRow->addWidget(noticeArea_, 1);
+    noticeRow->addWidget(dismissNotice_);
     auto *layers = new QGridLayout;
     layers->addWidget(pane, 0, 0);
-    layers->addWidget(noticeArea_, 0, 0, Qt::AlignBottom);
+    layers->addLayout(noticeRow, 0, 0, Qt::AlignBottom);
     body->addLayout(layers, 1);
     shell->addLayout(body, 1);
     layout->addLayout(shell, 1);
@@ -1000,14 +1013,17 @@ void MainWindow::resetProfile() {
     browser_->clear();
     details_->clear();
     header_->setQuery({});
-    noticeTimer_.stop();
-    notice_->clear();
-    noticeArea_->hide();
+    notify({});
     queueOpen_ = false;
     if (settings_) {
         stack_->removeWidget(settings_);
         settings_->deleteLater();
         settings_ = nullptr;
+    }
+    if (musicCharts_) {
+        stack_->removeWidget(musicCharts_);
+        musicCharts_->deleteLater();
+        musicCharts_ = nullptr;
     }
 }
 
@@ -1054,9 +1070,12 @@ void MainWindow::updateDiscovery() {
 bool MainWindow::musicSectionUnavailable() const {
     if (current_.route != "music" || !current_.item.extra.contains("musicSection"))
         return false;
+    const auto section = current_.item.extra.value("musicSection");
+    if (section == "charts" && !views_.musicCharts)
+        return true;
     if (store_.setting("incognito", false).toBool())
-        return current_.item.extra.value("musicSection") != "genres";
-    return current_.item.extra.value("musicSection") == "onRepeat" &&
+        return section != "genres";
+    return section == "onRepeat" &&
            (!preferences::learningAllowed(store_, true) ||
             !store_.setting("musicSections", QStringList{"onRepeat"}).toStringList().contains("onRepeat"));
 }
@@ -1074,8 +1093,14 @@ void MainWindow::openMusicDestination(const QString &id) {
         return;
     if (id == "home")
         return openHome(true);
-    if (id == "explore" || id == "onRepeat")
-        return go("music", Browser::musicSection(id == "explore" ? "genres" : "onRepeat"));
+    if (id == "charts") {
+        if (store_.setting("incognito").toBool())
+            return notify(tr("Music charts are off in incognito mode."));
+        if (!views_.musicCharts)
+            return notify(tr("This view is unavailable."));
+    }
+    if (id == "explore" || id == "onRepeat" || id == "charts")
+        return go("music", Browser::musicSection(id == "explore" ? "genres" : id));
     if (id == "library" || id == "podcasts" || id == "playlists")
         return go(id);
     const auto item = musicPage(id);
@@ -1106,8 +1131,9 @@ void MainWindow::renderDiscovery() {
         catalog_->setMusicShelves({}, {}, current_.route == "music" && section.isEmpty());
     const bool browseMusic = music && section != "onRepeat";
     musicBar_->setVisible(browseMusic);
-    musicBar_->setExploring(section == "genres");
-    if (browseMusic && section != "genres")
+    const bool exploring = section == "genres" || section == "charts";
+    musicBar_->setSection(section);
+    if (browseMusic && !exploring)
         showMusicMoods();
     else {
         musicMoods_->chosen = {};
@@ -1138,7 +1164,7 @@ void MainWindow::renderDiscovery() {
         }
         auto active = current_.route;
         if (current_.route == "music")
-            active = section == "genres" ? "explore" : section == "onRepeat" ? "onRepeat" : "home";
+            active = exploring ? "explore" : section == "onRepeat" ? "onRepeat" : "home";
         sidebar_->setMusic(active, playlists, musicSections.contains("onRepeat") && preferences::learningAllowed(store_, true));
     } else {
         sidebar_->setMusic({}, {}, false);
@@ -1223,7 +1249,7 @@ void MainWindow::renderDiscovery() {
             }
         }
     } else {
-        if (section == "onRepeat" || section == "mood") {
+        if (section == "onRepeat" || section == "mood" || section == "charts") {
             discovery_->setChoices({});
             return;
         }
@@ -1505,6 +1531,12 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
             connect(settings_, &Settings::collectionRequested, this, [this](const QString &id) { go(id); });
         }
         stack_->setCurrentWidget(settings_);
+    } else if (route == "music" && item.extra.value("musicSection") == "charts") {
+        if (!musicCharts_) {
+            musicCharts_ = views_.musicCharts(app_);
+            stack_->addWidget(musicCharts_);
+        }
+        stack_->setCurrentWidget(musicCharts_);
     } else if (auto *page = pages_.value(route)) {
         if (route == "podcasts" && page->metaObject()->indexOfMethod("setSubscriptionsView(bool)") >= 0)
             QMetaObject::invokeMethod(page, "setSubscriptionsView", Q_ARG(bool, item.extra.value("fromSubscriptions").toBool()));
@@ -1597,9 +1629,13 @@ void MainWindow::playAll(Items items, bool shuffle) {
 void MainWindow::notify(const QString &text) {
     notice_->setText(text);
     noticeArea_->setVisible(!text.isEmpty());
+    dismissNotice_->setVisible(!text.isEmpty());
     if (!text.isEmpty()) {
         noticeArea_->raise();
+        dismissNotice_->raise();
         noticeTimer_.start(6s);
+    } else {
+        noticeTimer_.stop();
     }
 }
 
@@ -1614,6 +1650,8 @@ void MainWindow::windowAction(const QString &action) {
         QApplication::quit();
     } else if (action == "back") {
         back();
+    } else if (action == "music-charts") {
+        openMusicDestination("charts");
     } else if (action == "queue") {
         toggleQueue();
     } else if (action == "theater") {

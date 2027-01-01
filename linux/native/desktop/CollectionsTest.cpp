@@ -76,6 +76,31 @@ struct Fixture {
 class CollectionsTest : public QObject {
     Q_OBJECT
 private slots:
+    void signingInRetriesOnlyTheBlockedHomePage() {
+        Fixture f;
+        f.store.setInstances({{"server", "Server", QUrl("https://fixture.invalid"), {}}});
+        QSignalSpy queries(&f.app, &App::queryRequested);
+        for (const auto route : {"home", "music"}) {
+            f.browser.open(route);
+            QTRY_COMPARE(queries.size(), 1);
+            Result blocked;
+            blocked.error = "Sign in to continue";
+            blocked.extra["requiresSignIn"] = "server";
+            emit f.app.queryFinished(queries.takeFirst().first().toULongLong(), blocked);
+            emit f.app.accountSessionChanged("other", true);
+            emit f.app.accountSessionChanged("server", false);
+            QCoreApplication::processEvents();
+            QVERIFY(queries.isEmpty());
+            emit f.app.accountSessionChanged("server", true);
+            QTRY_COMPARE(queries.size(), 1);
+            const auto retry = queries.takeFirst();
+            QCOMPARE(retry.last().value<Query>().type, QString(route) == "home" ? QueryType::Popular : QueryType::MusicHome);
+            emit f.app.accountSessionChanged("server", true);
+            QCoreApplication::processEvents();
+            QVERIFY(queries.isEmpty());
+        }
+    }
+
     void largeCollectionLoadsOnlyRequestedPagesThenFiltersAcrossAllRows() {
         Fixture f;
         constexpr int size = 5000;

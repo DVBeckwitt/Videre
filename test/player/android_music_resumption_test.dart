@@ -670,6 +670,8 @@ void main() {
             () => messenger.setMockMethodCallHandler(storageChannel, null));
       }
 
+      late Duration positionAtClose;
+
       Future<_Player> reopen({required bool saved}) async {
         if (saved) {
           await prepareSaved();
@@ -686,10 +688,15 @@ void main() {
         ], audio: true, fromMusic: true, startIndex: 1, startAt: _position);
         expect(original.preferServerForCurrentMusic, isFalse);
         await platform.played.future.timeout(const Duration(seconds: 5));
+        expect((await platform.loaded.future).initialPosition, _position);
         await original.close();
+        positionAtClose =
+            Duration(milliseconds: original.state.position.inMilliseconds);
+        expect(positionAtClose, greaterThanOrEqualTo(_position));
         await PlaybackSessionPersistence.pendingWrites;
         final raw = database.getSettings(playbackSessionSetting)!.value;
         final checkpoint = PlaybackSession.decode(raw)!;
+        expect(checkpoint.position, positionAtClose);
         expect(checkpoint.currentId, _second);
         expect(checkpoint.androidResumption?.source,
             AndroidMusicResumeSource.automaticFile);
@@ -718,7 +725,7 @@ void main() {
               load.audioSourceMessage as ConcatenatingAudioSourceMessage;
           final source = playlist.children.single as UriAudioSourceMessage;
           expect(source.uri, saved ? _download.storageUri : trackUri);
-          expect(load.initialPosition, _position);
+          expect(load.initialPosition, positionAtClose);
           expect(restored.state.currentQueueId, _second);
           final mounted = restored.state.currentlyPlaying!;
           expect(mounted.playbackSourceId,

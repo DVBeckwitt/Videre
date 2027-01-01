@@ -682,6 +682,56 @@ void main() {
     expect(find.byType(ProfilePicker), findsNothing);
   });
 
+  testWidgets('holding a saved instance opens its settings without switching',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const first =
+        Server(id: 'first', name: 'Alice', url: 'https://same.example');
+    const second =
+        Server(id: 'second', name: 'Bob', url: 'https://same.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(first);
+      await db.upsertServer(second);
+      await db.useServer(first);
+      await app.initialize();
+    });
+    await openPicker(tester);
+
+    Future<void> openSettings(Server account) async {
+      final row = find.byKey(ValueKey('account-${account.accountId}'));
+      await tester.ensureVisible(row);
+      await tester.longPress(row);
+      await settle(tester);
+      final settings = find.byType(ManageSingleServerScreen);
+      expect(settings, findsOneWidget);
+      expect(tester.widget<ManageSingleServerScreen>(settings).server.accountId,
+          account.accountId);
+      expect(app.accountSwitches, isEmpty);
+      expect(app.switches, isEmpty);
+      expect((await tester.runAsync(db.getCurrentlySelectedServer))!.accountId,
+          first.accountId);
+    }
+
+    await openSettings(second);
+    await tester.tap(find.text('Account name'));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('profile-name-input')),
+        'Robert’s second account');
+    await tester.tap(find.text('Save'));
+    await settle(tester);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.byType(ProfilePicker), findsOneWidget);
+    expect(find.text('Robert’s second account'), findsOneWidget);
+    expect(find.text('Alice'), findsOneWidget);
+    await openSettings(first);
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
+
   testWidgets('Profiles redirects its old backup row to Instances',
       (tester) async {
     const account = Server(

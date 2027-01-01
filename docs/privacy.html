@@ -8,6 +8,8 @@
 <h1>Videre privacy policy</h1>
 <p>Videre uses the Invidious instance you choose to retrieve YouTube content. The instance receives your content requests and any account actions you take on that server. Invidious accounts are optional and belong to the chosen server. You can use your own server or a public one.</p>
 
+<p>On Linux, choosing Open browser sends the selected HTTPS server an authorization request using your browser’s own cookies and network settings. The browser returns the result to a temporary listener on this computer. With a proxy enabled, use manual token entry. Videre verifies the token with your selected instance and requests a playback key for NerdVPN. Sign-in lasts for this session unless you choose to save it in the desktop keyring.</p>
+
 <p>Opening Public instances contacts api.invidious.io to load the official directory. Saved credentials stay scoped to their server. Selecting a suggestion fills the address. The app contacts the chosen server when you test or use it. Public server operators control how they handle these requests.</p>
 
 <p>RSS subscriptions and their update intervals stay in the local profile. By default, Videre checks each subscribed publisher’s feed about once an hour through the configured network route. Android can run these checks while Videre is closed. Choose Manual under Automatic updates in a feed to disable its scheduled requests. A feed check reads episode information. Playing or downloading an episode contacts its publisher’s media host. Choosing Copy transcript contacts the transcript host advertised by the publisher through the configured network route.</p>
@@ -64,6 +66,7 @@
 <p>These requests follow the configured SOCKS5/Orbot route. The destination sees the IP address of the connection. Saved Invidious credentials stay scoped to their server.</p>
 
 <h2>App updates</h2>
+<p>On Linux, choose Settings → Help &amp; support → Check for updates. If you choose Download and open installer, Videre requests the matching release archive from GitHub and its release asset servers through your configured network route. This request identifies the selected version, Linux package and CPU architecture. Videre checks the download before opening the installer. You confirm installation separately.</p>
 <p>Choose Check now in Settings → App updates or turn on automatic checks for this profile. Automatic checks are off by default. Videre asks api.github.com for public Videre releases through your configured network route. GitHub sees the connection’s IP address and whether the request includes beta releases. The version comparison runs on your device. The request contains no Invidious credentials, viewing history or installed version number. The check result stays on this device. Videre never downloads or installs an update automatically.</p>
 
 <h2>Bug reports and suggestions</h2>

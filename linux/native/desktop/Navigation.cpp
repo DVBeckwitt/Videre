@@ -234,15 +234,39 @@ protected:
     }
 };
 
-class NavButton final : public QToolButton {
+class ActionButton : public QToolButton {
 public:
-    NavButton(Symbol symbol, const QString &label, QWidget *parent)
-        : QToolButton(parent), symbol(symbol) {
-        setAccessibleName(label);
-        setToolTip(label);
+    explicit ActionButton(QWidget *parent) : QToolButton(parent) {
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    }
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        const QPointer<ActionButton> guard(this);
+        QToolButton::mouseReleaseEvent(event);
+        if (guard && event->button() == Qt::LeftButton && hasFocus())
+            clearFocus();
+    }
+
+    void keyPressEvent(QKeyEvent *event) override {
+        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+            && event->modifiers() == Qt::NoModifier) {
+            if (!event->isAutoRepeat())
+                click();
+            return;
+        }
+        QToolButton::keyPressEvent(event);
+    }
+};
+
+class NavButton final : public ActionButton {
+public:
+    NavButton(Symbol symbol, const QString &label, QWidget *parent)
+        : ActionButton(parent), symbol(symbol) {
+        setAccessibleName(label);
+        setToolTip(label);
         setAttribute(Qt::WA_Hover);
         connect(this, &QAbstractButton::toggled, this, &NavButton::updateFill);
         connect(this, &QAbstractButton::pressed, this, &NavButton::updateFill);
@@ -324,22 +348,9 @@ protected:
     }
 
     void mouseReleaseEvent(QMouseEvent *event) override {
-        const QPointer<NavButton> guard(this);
         if (pressInvalidated)
             setDown(false);
-        QToolButton::mouseReleaseEvent(event);
-        if (guard && event->button() == Qt::LeftButton && hasFocus())
-            clearFocus();
-    }
-
-    void keyPressEvent(QKeyEvent *event) override {
-        if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
-            && event->modifiers() == Qt::NoModifier) {
-            if (!event->isAutoRepeat())
-                click();
-            return;
-        }
-        QToolButton::keyPressEvent(event);
+        ActionButton::mouseReleaseEvent(event);
     }
 
     void paintEvent(QPaintEvent *) override {
@@ -472,15 +483,24 @@ private:
     int alpha = 0;
 };
 
-QLabel *appLogo(QWidget *parent, int size) {
-    auto *logo = new QLabel(parent);
-    logo->setPixmap(qApp->windowIcon().pixmap(size, size));
-    logo->setVisible(!logo->pixmap().isNull());
-    return logo;
+void setBrandDestination(QAbstractButton *brand, bool music) {
+    const auto destination = music ? Sidebar::tr("Music home") : Sidebar::tr("Home");
+    brand->setAccessibleName(QStringLiteral("Videre · ") + destination);
+    brand->setToolTip(destination);
 }
 
-QLabel *wordmark(QWidget *parent) {
-    auto *brand = new QLabel(QStringLiteral("Videre"), parent);
+QAbstractButton *brandButton(QWidget *parent, int size) {
+    auto *brand = new ActionButton(parent);
+    brand->setStyleSheet(QStringLiteral(
+        "QToolButton { background: transparent; border: 1px solid transparent; border-radius: 18px; }"
+        "QToolButton:hover { background: palette(button); }"
+        "QToolButton:pressed { background: palette(mid); }"
+        "QToolButton:focus { border-color: palette(highlight); }"));
+    brand->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    brand->setIcon(qApp->windowIcon());
+    brand->setIconSize(QSize(size, size));
+    brand->setText(QStringLiteral("Videre"));
+    setBrandDestination(brand, false);
     auto title = parent->font();
     title.setWeight(QFont::Bold);
     if (title.pointSizeF() > 0)
@@ -617,9 +637,9 @@ Sidebar::Sidebar(QWidget *parent) : QWidget(parent) {
     toggle = new NavButton(Symbol::Sidebar, tr("Hide Video menu"), this);
     toggle->setObjectName(QStringLiteral("toggleSidebar"));
     top->addWidget(toggle);
-    logo = appLogo(this, 44);
-    top->addWidget(logo);
-    brand = wordmark(this);
+    brand = brandButton(this, 44);
+    brand->setObjectName(QStringLiteral("sidebarBrand"));
+    connect(brand, &QAbstractButton::clicked, this, &Sidebar::homeRequested);
     top->addWidget(brand);
     connect(toggle, &QAbstractButton::clicked, this, &Sidebar::toggleRequested);
     column->addLayout(top);
@@ -712,7 +732,7 @@ void Sidebar::setRoutes(const QStringList &order, const QStringList &hidden) {
         auto *button = destinations.at(i);
         list->removeWidget(button);
     }
-    QAbstractButton *previous = musicButtons.isEmpty() ? toggle : musicButtons.last();
+    QAbstractButton *previous = musicButtons.isEmpty() ? brand : musicButtons.last();
     int position = musicButtons.size();
     for (int i = 0; i < visible.size(); ++i) {
         const int index = defaults.indexOf(visible.at(i));
@@ -796,10 +816,11 @@ void Sidebar::setMusic(const QString &section, const QStringList &playlistNames,
     repeat = hasRepeat;
     if (music != enabled) {
         music = enabled;
+        setBrandDestination(brand, music);
         static_cast<NavButton *>(toggle)->setMenuMode(music, music ? tr("Hide Music menu") : tr("Hide Video menu"));
     }
     if (musicButtons.isEmpty()) {
-        QAbstractButton *previous = toggle;
+        QAbstractButton *previous = brand;
         for (int i = 0; i < routeCount + maxPlaylistShortcuts; ++i) {
             const auto *route = i < routeCount ? &musicRoutes[i] : nullptr;
             const auto key = route ? QString::fromLatin1(route->id) : QStringLiteral("playlist-%1").arg(i - routeCount);
@@ -867,11 +888,11 @@ void Sidebar::setCompact(bool compact) {
     collapsed = compact;
     top->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     brand->setVisible(!compact);
-    const auto margins = top->contentsMargins();
-    const int fullWidth = margins.left() + margins.right() + 2 * top->spacing()
-        + brand->sizeHint().width() + toggle->sizeHint().width()
-        + logo->sizeHint().width();
-    logo->setVisible(!compact && !logo->pixmap().isNull() && fullWidth <= targetWidth);
+    if (!compact) {
+        brand->setIcon(qApp->windowIcon());
+        if (top->sizeHint().width() > targetWidth)
+            brand->setIcon({});
+    }
     for (auto *heading : std::as_const(headings))
         heading->setVisible(!compact && !music && list->indexOf(heading) >= 0);
     for (auto *button : destinations)
@@ -902,9 +923,8 @@ MusicBar::MusicBar(QWidget *moods, QWidget *parent) : QWidget(parent) {
     auto *buttons = segmentLayout(explore, QStringLiteral("musicExplore"));
     genres = new ModeButton(Symbol::Explore, tr("Genres"), explore);
     genres->setObjectName(QStringLiteral("musicGenres"));
-    QAbstractButton *charts = new ModeButton(Symbol::Trending, tr("Top charts"), explore);
+    charts = new ModeButton(Symbol::Trending, tr("Top charts"), explore);
     charts->setObjectName(QStringLiteral("musicChartsButton"));
-    charts->setCheckable(false);
     for (auto *button : {genres, charts}) {
         button->setText(button->accessibleName());
         buttons->addWidget(button);
@@ -913,13 +933,17 @@ MusicBar::MusicBar(QWidget *moods, QWidget *parent) : QWidget(parent) {
         if (!genres->isChecked())
             emit genresRequested();
     });
-    connect(charts, &QAbstractButton::clicked, this, &MusicBar::chartsRequested);
+    connect(charts, &QAbstractButton::clicked, this, [this] {
+        if (!charts->isChecked())
+            emit chartsRequested();
+    });
     row->addWidget(explore, 0, Qt::AlignLeading);
     row->addWidget(moods, 1);
 }
 
-void MusicBar::setExploring(bool active) {
-    genres->setChecked(active);
+void MusicBar::setSection(const QString &section) {
+    genres->setChecked(section == "genres");
+    charts->setChecked(section == "charts");
 }
 
 Header::Header(QWidget *parent) : QWidget(parent) {
@@ -931,14 +955,10 @@ Header::Header(QWidget *parent) : QWidget(parent) {
     sidebarToggle->setObjectName(QStringLiteral("headerToggleSidebar"));
     connect(sidebarToggle, &QAbstractButton::clicked, this, &Header::toggleSidebarRequested);
     row->addWidget(sidebarToggle);
-    brand = new QWidget(this);
+    brand = brandButton(this, 36);
     brand->setObjectName(QStringLiteral("headerBrand"));
     brand->setMinimumWidth(1);
-    auto *identity = new QHBoxLayout(brand);
-    identity->setContentsMargins(0, 0, 0, 0);
-    identity->setSpacing(5);
-    identity->addWidget(appLogo(brand, 36));
-    identity->addWidget(wordmark(brand));
+    connect(brand, &QAbstractButton::clicked, this, &Header::homeRequested);
     row->addWidget(brand);
     setSidebarHidden(false);
     back = new NavButton(Symbol::Back, tr("Back"), this);
@@ -1015,6 +1035,7 @@ void Header::setMusic(bool enabled) {
     music = enabled;
     videoMode->setChecked(!enabled);
     musicMode->setChecked(enabled);
+    setBrandDestination(brand, music);
     static_cast<NavButton *>(sidebarToggle)->setMenuMode(music, music ? tr("Show Music menu") : tr("Show Video menu"));
     const auto label = enabled ? tr("Search music") : tr("Search videos");
     query->setAccessibleName(label);
