@@ -50,9 +50,9 @@ QString relatedVideo(const App &app, const RecommendationOptions &options, Items
     return eligible.isEmpty() ? QString() : eligible.first().id;
 }
 
-QString subscription(const App &app, const RecommendationOptions &options) {
+QString subscription(const App &app, const RecommendationOptions &options, const Items &subscriptions) {
     const auto visible = discoveryFilter(app, false);
-    const auto channels = visible(eligibleVideoSubscriptions(app.store().items("subscriptions"), options));
+    const auto channels = visible(eligibleVideoSubscriptions(subscriptions, options));
     if (channels.isEmpty())
         return {};
     const auto hour = QDateTime::currentSecsSinceEpoch() / 3600;
@@ -97,8 +97,9 @@ QList<Query> requests(const App &app, const QString &instanceId, bool music) {
             add(QueryType::MusicSearch, {}, terms.first());
         return list;
     }
+    const auto subscriptions = follows || topics ? store.items("subscriptions") : Items{};
     if (follows) {
-        const auto id = subscription(app, options);
+        const auto id = subscription(app, options, subscriptions);
         if (!id.isEmpty())
             add(QueryType::Channel, id);
     }
@@ -108,7 +109,7 @@ QList<Query> requests(const App &app, const QString &instanceId, bool music) {
             add(QueryType::Video, id);
     }
     if (topics) {
-        for (const auto &term : videoDiscoveryQueriesFor(app)) {
+        for (const auto &term : videoDiscoveryQueriesFor(app, options, subscriptions)) {
             if (list.size() == maximumSources)
                 break;
             add(QueryType::Search, {}, term);

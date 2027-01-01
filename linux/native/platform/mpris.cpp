@@ -1,6 +1,7 @@
 #include "mpris.h"
 
 #include "core/app.h"
+#include "core/seek_step.h"
 #include "launch_request.h"
 
 #include <QApplication>
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace videre {
 namespace {
@@ -86,6 +88,7 @@ public:
             application->installEventFilter(this);
         if (!publish)
             return;
+        connect(&app_, &App::stopRequested, this, [this] { pendingStop_ = true; });
         connect(&app_, &App::stateChanged, this,
                 [this](const PlayerState &state) { updateState(state, false); });
         connect(&app_, &App::queueChanged, this, [this] { updateState(app_.state(), true); });
@@ -248,6 +251,7 @@ private:
     App &app_;
     PlayerState last_;
     quint64 serial_ = 0;
+    bool pendingStop_ = false;
     bool incognito_ = false;
     bool privateTrack_ = false;
     QVariantMap published_;
@@ -258,12 +262,7 @@ private:
     void jump(bool forward) {
         if (!canSeek())
             return;
-        constexpr qint64 podcastForwardMs = 30000;
-        constexpr qint64 podcastRewindMs = 15000;
-        constexpr qint64 seekStepMs = 10000;
-        const auto step = podcast() ? (forward ? podcastForwardMs : podcastRewindMs) : seekStepMs;
-        const auto target = position() / 1000 + (forward ? step : -step);
-        Q_EMIT app_.seekRequested(std::clamp<qint64>(target, 0, length() / 1000));
+        videre::seekStep(app_, forward);
     }
 
     bool eventFilter(QObject *target, QEvent *event) override {
@@ -335,14 +334,18 @@ private:
     void updateState(const PlayerState &state, bool queueChanged) {
         const auto &item = state.item;
         const auto &old = last_.item;
+        const bool stopped = std::exchange(pendingStop_, false);
+        const bool loadingQueue = queueChanged && state.status == PlaybackStatus::Loading;
         const bool sameWindow = item.live && old.live && state.durationMs > 0 && last_.durationMs > 0 &&
                                 state.durationMs / 1000 == last_.durationMs / 1000;
         if (item.kind != old.kind || item.id != old.id || (item.id.isEmpty() && item.url != old.url) ||
-            (queueChanged && state.status == PlaybackStatus::Loading && last_.status != state.status) ||
+            (loadingQueue && last_.status != state.status) ||
             (active() &&
              (last_.status == PlaybackStatus::Stopped || last_.status == PlaybackStatus::Error))) {
             ++serial_;
             privateTrack_ = incognito_;
+        } else if (loadingQueue && stopped) {
+            ++serial_;
         } else if (!queueChanged && state.status == last_.status && item.live == old.live &&
                    (sameWindow || state.durationMs == last_.durationMs) &&
                    state.seekable == last_.seekable && state.volume == last_.volume &&

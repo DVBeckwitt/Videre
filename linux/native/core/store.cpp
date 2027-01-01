@@ -844,6 +844,30 @@ void Store::replace(const QString &bucket, const Items &items) {
     emit collectionChanged(bucket);
 }
 
+void Store::movePlaylistItem(const QString &bucket, const MediaItem &item, PlaylistMove direction) {
+    if (!bucket.startsWith("playlist:"))
+        return;
+    Transaction transaction(db_);
+    auto query = run(db_, "SELECT seq,media_key,data FROM media WHERE profile=? AND bucket=? "
+                          "AND media_key=? ORDER BY seq DESC LIMIT 1", {profile_, bucket, item.key()});
+    if (!query.next())
+        return;
+    const auto current = query.record();
+    const QString adjacent = direction == PlaylistMove::Up
+        ? "seq>? ORDER BY seq ASC LIMIT 1" : "seq<? ORDER BY seq DESC LIMIT 1";
+    query = run(db_, "SELECT seq,media_key,data FROM media WHERE profile=? AND bucket=? AND " + adjacent,
+                {profile_, bucket, current.value("seq")});
+    if (!query.next())
+        return;
+    const auto neighbor = query.record();
+    query.finish();
+    const QString update = "UPDATE media SET media_key=?,data=? WHERE seq=?";
+    run(db_, update, {neighbor.value("media_key"), neighbor.value("data"), current.value("seq")});
+    run(db_, update, {current.value("media_key"), current.value("data"), neighbor.value("seq")});
+    transaction.commit();
+    emit collectionChanged(bucket);
+}
+
 bool Store::replaceCollections(const QString &expectedProfile, const QMap<QString, Items> &collections,
                                QString *error, const QString &moveFrom, const QString &moveTo) {
     if (error)

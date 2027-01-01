@@ -2,7 +2,6 @@
 
 #include "core/app.h"
 
-#include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QCompleter>
 #include <QInputMethodEvent>
@@ -32,8 +31,8 @@ bool isSearchTerm(const QString &text) {
 
 class Suggestions final : public QObject {
 public:
-    Suggestions(App &app, QLineEdit *field, QAbstractButton *music, std::function<void()> submit)
-        : QObject(field), app(&app), field(field), music(music), debounce(this), completer(&choices),
+    Suggestions(App &app, QLineEdit *field, Header *header, std::function<void()> submit)
+        : QObject(field), app(&app), field(field), header(header), debounce(this), completer(&choices),
           submit(std::move(submit)) {
         refreshSettings();
         debounce.setObjectName(QStringLiteral("suggestionDelay"));
@@ -53,7 +52,7 @@ public:
             if (text.trimmed() != draft)
                 reset();
         });
-        connect(music, &QAbstractButton::toggled, this, &Suggestions::reset);
+        connect(header, &Header::musicChanged, this, &Suggestions::reset);
         connect(&app.store(), &Store::profileAboutToChange, this, &Suggestions::reset);
         connect(&app.store(), &Store::profileChanged, this, &Suggestions::refreshSettings);
         connect(&app.store(), &Store::instancesChanged, this, &Suggestions::reset);
@@ -147,7 +146,7 @@ private:
         Query query;
         query.type = QueryType::Suggestions;
         query.text = draft;
-        if (music->isChecked())
+        if (header->isMusic())
             query.options["music"] = true;
         pending = app->query(query);
     }
@@ -169,14 +168,16 @@ private:
         if (!suggestions.isEmpty()) {
             choices.setStringList(suggestions);
             completer.complete();
-            completer.popup()->installEventFilter(this);
-            completer.popup()->viewport()->installEventFilter(this);
+            auto *popup = completer.popup();
+            popup->setCurrentIndex({});
+            popup->installEventFilter(this);
+            popup->viewport()->installEventFilter(this);
         }
     }
 
     QPointer<App> app;
     QLineEdit *field;
-    QAbstractButton *music;
+    Header *header;
     QTimer debounce;
     QStringListModel choices;
     QCompleter completer;
@@ -191,7 +192,7 @@ private:
 }
 
 void Header::enableSuggestions(App &app) {
-    new Suggestions(app, query, music, [this] { submit(); });
+    new Suggestions(app, query, this, [this] { submit(); });
 }
 
 }

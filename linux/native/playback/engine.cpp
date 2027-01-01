@@ -19,7 +19,6 @@
 namespace videre {
 
 namespace {
-constexpr std::array<double, 10> frequencies{31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
 constexpr qint64 maxSubtitleBytes = 8 * 1024 * 1024;
 
 QByteArray mediaPath(const QUrl &url)
@@ -202,6 +201,17 @@ public:
                 return;
             }
         }
+        // load-scripts only controls external files. Built-in UI scripts vary by mpv version.
+        for (const char *name : {"load-stats-overlay", "load-auto-profiles", "load-console",
+                                 "load-commands", "load-select", "load-context-menu", "load-positioning"}) {
+            int result = mpv_set_option_string(player, name, "no");
+            if (result == MPV_ERROR_OPTION_NOT_FOUND && qstrcmp(name, "load-console") == 0)
+                result = mpv_set_option_string(player, "load-osd-console", "no");
+            if (result < 0 && result != MPV_ERROR_OPTION_NOT_FOUND) {
+                failure = tr("Unsupported player option: %1").arg(name);
+                return;
+            }
+        }
         if (headless)
             mpv_set_option_string(player, "ao", "null");
         if (mpv_initialize(player) < 0) {
@@ -305,6 +315,7 @@ public:
     std::optional<qint64> pendingSeek;
     std::optional<qint64> pausedAudioTarget;
     quint64 seekRevision = 0;
+    quint64 filterRevision = 0;
     QList<Track> video;
     QList<Track> audio;
     QList<Track> subtitles;
@@ -315,10 +326,15 @@ public:
     bool nativePitch = false;
     bool hasCurlRetries = false;
     double filterPitch = 1.0;
+    int volumePercent = 100;
+    double volumeGain = 1.0;
     double replayGain = 1.0;
     qint64 fadeMs = 0;
     qint64 lengthHintMs = 0;
     bool skipSilence = false;
+    bool stableVolume = false;
+    bool voiceBoost = false;
+    bool bypassEffects = false;
     std::optional<QByteArray> filters{QByteArray{}};
 
     void releaseVideo()
@@ -347,7 +363,12 @@ public:
 
     quint64 token(quint64 request) const
     {
-        return (request == Seek ? seekRevision : generation) * requestTypes + request;
+        auto revision = generation;
+        if (request == Seek)
+            revision = seekRevision;
+        else if (request == Filter)
+            revision = filterRevision;
+        return revision * requestTypes + request;
     }
 
     bool change(const char *key, const QByteArray &value, Request request = Change)
@@ -495,17 +516,38 @@ public:
         }
         for (qsizetype i = 0; i < gains.size(); ++i) {
             if (gains[i] != 0)
-                parts.append("equalizer=f=" + QByteArray::number(frequencies[i])
+                parts.append("equalizer=f=" + QByteArray::number(equalizerFrequencies[i])
                              + ":t=o:w=1:g=" + QByteArray::number(gains[i]));
         }
         if (filterPitch != 1.0)
             parts.append("rubberband=pitch=" + QByteArray::number(filterPitch));
+        if (voiceBoost && !bypassEffects) {
+            parts.append("equalizer=f=2000:t=o:w=2:g=3");
+            parts.append("volume=-3dB");
+        }
+        if (stableVolume && !bypassEffects)
+            parts.append("acompressor=threshold=0.25:ratio=2:attack=10:release=200:makeup=1");
         if (replayGain != 1.0)
             parts.append("volume=" + QByteArray::number(replayGain));
         appendFades(parts);
         const QByteArray next = parts.isEmpty() ? QByteArray("") : "lavfi=[" + parts.join(',') + ']';
-        if ((!filters || *filters != next) && change("af", next, Filter))
+        if (filters && *filters == next)
+            return;
+        ++filterRevision;
+        if (change("af", next, Filter))
             filters = next;
+    }
+
+    void filterFailed(const QString &message)
+    {
+        filters.reset();
+        if (!bypassEffects && (stableVolume || voiceBoost)) {
+            bypassEffects = true;
+            applyFilters();
+            emit owner->warning(tr("Audio effects failed. Retrying without stable volume or voice boost."));
+            return;
+        }
+        emit owner->warning(message);
     }
 
     void setTrack(const char *key, int id)
@@ -821,7 +863,7 @@ void Engine::Backend::property(Property id, const mpv_event_property &change)
 void Engine::Backend::reply(const mpv_event &event)
 {
     const auto request = event.reply_userdata % requestTypes;
-    if (event.reply_userdata != token(request) && request != Change && request != Filter)
+    if (event.reply_userdata != token(request) && request != Change)
         return;
     if (request >= Snapshot) {
         const auto id = static_cast<Property>(request - Snapshot);
@@ -855,8 +897,7 @@ void Engine::Backend::reply(const mpv_event &event)
         if (request == Load) {
             fail(tr("Could not open media: %1").arg(message));
         } else if (request == Filter) {
-            filters.reset();
-            emit owner->warning(tr("Could not apply the audio effects: %1").arg(message));
+            filterFailed(tr("Could not apply the audio effects: %1").arg(message));
         } else {
             emit owner->warning(tr("Playback setting was rejected: %1").arg(message));
         }
@@ -1053,6 +1094,7 @@ void Engine::openMedia(const QUrl &url, Mode mode, qint64 positionMs, bool autop
     b.clipStart = clipStartMs;
     b.clipEnd = clipEndMs;
     b.duration = clipEndMs > 0 ? clipEndMs : 0;
+    b.bypassEffects = false;
     b.applyFilters();
     const qint64 start = live ? 0 : b.bounded(positionMs);
 
@@ -1115,7 +1157,24 @@ void Engine::seek(qint64 ms) { backend->seek(ms); }
 
 void Engine::setVolume(int percent)
 {
-    backend->change("volume", QByteArray::number(std::clamp(percent, 0, 100)));
+    backend->volumePercent = std::clamp(percent, 0, 100);
+    backend->change("volume", QByteArray::number(effectiveVolume()));
+}
+
+void Engine::setVolumeGain(double linear)
+{
+    if (!std::isfinite(linear) || linear < 0 || linear > 1)
+        return emit warning(tr("Music volume must be between 0% and 100%."));
+    if (backend->volumeGain == linear)
+        return;
+    backend->volumeGain = linear;
+    setVolume(backend->volumePercent);
+}
+
+double Engine::effectiveVolume() const
+{
+    // mpv cubes the volume control to obtain linear amplitude.
+    return backend->volumePercent * std::cbrt(backend->volumeGain);
 }
 
 void Engine::setSpeed(double factor)
@@ -1139,7 +1198,7 @@ void Engine::setPitch(double factor)
 
 void Engine::setEqualizer(const QVector<double> &gains)
 {
-    if (gains.size() != qsizetype(frequencies.size()) ||
+    if (gains.size() != qsizetype(equalizerFrequencies.size()) ||
         std::any_of(gains.begin(), gains.end(), [](double v) { return !std::isfinite(v) || std::abs(v) > 12; }))
         return emit warning(tr("The equalizer needs ten gains from −12 to +12 dB."));
     backend->gains = gains;
@@ -1149,6 +1208,16 @@ void Engine::setEqualizer(const QVector<double> &gains)
 void Engine::setSkipSilence(bool enabled)
 {
     backend->skipSilence = enabled;
+    backend->applyFilters();
+}
+
+void Engine::setSoundEffects(bool stableVolume, bool voiceBoost)
+{
+    if (backend->stableVolume == stableVolume && backend->voiceBoost == voiceBoost)
+        return;
+    backend->stableVolume = stableVolume;
+    backend->voiceBoost = voiceBoost;
+    backend->bypassEffects = false;
     backend->applyFilters();
 }
 

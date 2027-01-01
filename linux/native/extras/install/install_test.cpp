@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLockFile>
 #include <QMessageBox>
 #include <QProcess>
@@ -76,7 +77,11 @@ private:
     const QString license = data + "/licenses/videre/";
     const QString receipt = data + "/com.github.dvbeckwitt.videre/installation.json";
 
+    QString result;
+
     void confirm(bool remove, bool yes) {
+        const bool installed = inspect().installed;
+        QVERIFY(!remove || installed);
         bool visited = false;
         QTimer::singleShot(0, this, [&] {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -92,13 +97,16 @@ private:
             QVERIFY(box);
             QCOMPARE(box->size(), box->size().boundedTo(area));
             QCOMPARE(box->defaultButton(), box->button(QMessageBox::Cancel));
-            QCOMPARE(QFileInfo::exists(bin), remove);
+            QCOMPARE(QFileInfo::exists(bin), installed);
             auto *accept = box->findChild<QPushButton *>("confirmInstaller");
             QVERIFY(accept);
             if (yes)
                 accept->click();
             else
                 box->reject();
+            auto *message = dialog->findChild<QLabel *>("installResult");
+            QVERIFY(message);
+            result = message->text();
             QCOMPARE(dialog->size(), dialog->size().boundedTo(area));
             visited = true;
         });
@@ -165,6 +173,66 @@ private slots:
             QCOMPARE(read(path), "Keep");
         QVERIFY(!QFileInfo::exists(startup));
         QVERIFY(!QFileInfo::exists(receipt));
+    }
+
+    void openWithRegistration() {
+        const auto updater = QStandardPaths::findExecutable("update-desktop-database");
+        if (updater.isEmpty())
+            QSKIP("desktop-file-utils is not installed");
+        const auto folder = QFileInfo(desktop).absolutePath();
+        const auto cache = folder + "/mimeinfo.cache";
+        const auto defaults = home + "/.config/mimeapps.list";
+        const auto other = folder + "/other.desktop";
+        const QByteArray associations = "[Default Applications]\naudio/mpeg=other.desktop;\n";
+        QVERIFY(write(defaults, associations));
+        QVERIFY(write(other, "[Desktop Entry]\nType=Application\nName=Other\nExec=other\nMimeType=audio/mpeg;\n"));
+        QCOMPARE(process(updater, {folder}), 0);
+        const auto original = read(cache);
+        QVERIFY(original.contains("other.desktop"));
+        confirm(false, false);
+        QCOMPARE(read(cache), original);
+        confirm(false, true);
+        const auto handlers = [&] {
+            for (const auto &line : read(cache).split('\n'))
+                if (line.startsWith("audio/mpeg="))
+                    return line.mid(line.indexOf('=') + 1).split(';');
+            return QList<QByteArray>{};
+        };
+        QVERIFY(handlers().contains("com.github.dvbeckwitt.videre.desktop"));
+        QVERIFY(handlers().contains("other.desktop"));
+        QVERIFY(!result.contains("Open With"));
+        QVERIFY(write(cache, original));
+        confirm(false, true);
+        QVERIFY(handlers().contains("com.github.dvbeckwitt.videre.desktop"));
+        QVERIFY(QFile::remove(desktop));
+        QVERIFY(write(cache, original));
+        confirm(false, true);
+        QVERIFY(handlers().contains("com.github.dvbeckwitt.videre.desktop"));
+        confirm(true, true);
+        QCOMPARE(read(cache), original);
+        QCOMPARE(read(defaults), associations);
+    }
+
+    void unavailableMenuUpdater_data() {
+        QTest::addColumn<bool>("failed");
+        QTest::newRow("missing") << false;
+        QTest::newRow("nonzero exit") << true;
+    }
+
+    void unavailableMenuUpdater() {
+        QFETCH(bool, failed);
+        const auto path = qgetenv("PATH");
+        const auto restore = qScopeGuard([&] { qputenv("PATH", path); });
+        QVERIFY(QDir().mkpath(home));
+        if (failed)
+            QVERIFY(QFile::link("/bin/false", home + "/update-desktop-database"));
+        qputenv("PATH", QFile::encodeName(home));
+        confirm(false, true);
+        QVERIFY(inspect().installed);
+        QVERIFY(result.startsWith("Videre is installed.") && result.contains("Open With"));
+        confirm(true, true);
+        QVERIFY(!inspect().installed);
+        QVERIFY(result.startsWith("Videre was removed.") && result.contains("Open With"));
     }
 
     void launchFromMenu() {

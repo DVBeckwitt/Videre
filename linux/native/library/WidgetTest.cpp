@@ -41,11 +41,37 @@ Track song(const QString &name, const QString &artist, int number, qint64 durati
     track.codec = "mp3";
     return track;
 }
+
+void selectSong(QTableView *table, int row) {
+    table->selectionModel()->setCurrentIndex(table->model()->index(row, 0),
+                                             QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+}
 }
 
 class WidgetTest final : public QObject {
     Q_OBJECT
 private slots:
+    void findTargetsTheVisibleLibraryFromSidebarFocus() {
+        QWidget window;
+        QPushButton sidebar("Local music", &window);
+        LibraryWidget page(&window);
+        const auto track = song("Zephyr", "Café", 1, 90000);
+        page.setFolders({track.root});
+        page.setTracks({track});
+        auto *search = page.findChild<QLineEdit *>("localMusicSearch");
+        QVERIFY(search);
+        window.show();
+        window.activateWindow();
+        sidebar.setFocus();
+        QTRY_VERIFY(sidebar.hasFocus());
+        QTest::keyClick(&sidebar, Qt::Key_F, Qt::ControlModifier);
+        QVERIFY(search->hasFocus());
+        page.hide();
+        sidebar.setFocus();
+        QTest::keyClick(&sidebar, Qt::Key_F, Qt::ControlModifier);
+        QVERIFY(sidebar.hasFocus());
+    }
+
     void filteredPlaybackAndSelection() {
         LibraryWidget page;
         const auto first = song("Zephyr", "Café", 1, 90000);
@@ -73,7 +99,7 @@ private slots:
         table->activated(table->model()->index(1, 0));
         QCOMPARE(played, Tracks({first, second}));
         QCOMPARE(current, 1);
-        table->selectRow(0);
+        selectSong(table, 0);
         queue->click();
         QCOMPARE(queued, Tracks({first}));
         search->setText("not in library");
@@ -87,6 +113,114 @@ private slots:
         page.findChild<QToolButton *>("shuffleMusic")->click();
         QCOMPARE(played.size(), 3);
         for (const auto &track : queued) QVERIFY(played.contains(track));
+    }
+
+    void searchKeepsOnlyTheSelectedRanges() {
+        LibraryWidget page;
+        Tracks tracks;
+        for (int i = 1; i <= 6; ++i)
+            tracks.append(song(QString("Track%1").arg(i), "Duo", i, 60000));
+        page.setTracks(tracks);
+        auto *table = page.findChild<QTableView *>("musicTable");
+        auto *search = page.findChild<QLineEdit *>("localMusicSearch");
+        QVERIFY(table && search);
+        auto *selection = table->selectionModel();
+        auto *model = table->model();
+        selectSong(table, 0);
+        for (int row : {2, 3})
+            selection->setCurrentIndex(model->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+
+        search->setText("Duo");
+        QCOMPARE(model->rowCount(), 6);
+        QCOMPARE(selection->selectedRows().size(), 3);
+        for (int row : {0, 2, 3}) QVERIFY(selection->isRowSelected(row));
+        QCOMPARE(table->currentIndex().row(), 3);
+
+        search->setText("Duo Track3");
+        QCOMPARE(model->rowCount(), 1);
+        QVERIFY(selection->isRowSelected(0));
+        QCOMPARE(table->currentIndex().row(), 0);
+    }
+
+    void keyboardSearchOpensChosenMatch_data() {
+        QTest::addColumn<bool>("grid");
+        QTest::newRow("table") << false;
+        QTest::newRow("grid") << true;
+    }
+
+    void keyboardSearchOpensChosenMatch() {
+        QFETCH(bool, grid);
+        LibraryWidget page;
+        const auto first = song("Dawn", "Duo", 1, 60000);
+        const auto second = song("Twilight", "Duo", 2, 90000);
+        constexpr int librarySize = 5000;
+        Tracks tracks{second, first};
+        for (int number = 3; number <= librarySize; ++number)
+            tracks.append(song(QStringLiteral("Track %1").arg(number), "Trio", number, 40000));
+        page.setArtworkEnabled(false);
+        page.setTracks(tracks);
+        page.resize(1000, 600);
+        page.show();
+        if (grid) page.findChild<QToolButton *>("toggleGrid")->click();
+        auto *view = page.findChild<QAbstractItemView *>(grid ? "musicGrid" : "musicTable");
+        auto *search = page.findChild<QLineEdit *>("localMusicSearch");
+        QVERIFY(view && search);
+        QTRY_VERIFY(view->isVisible());
+        view->setFocus();
+        QTRY_VERIFY(view->hasFocus());
+        int plays = 0;
+        Tracks played;
+        int current = -1;
+        connect(&page, &LibraryWidget::playRequested, this, [&](const Tracks &tracks, int index) {
+            ++plays;
+            played = tracks;
+            current = index;
+        });
+
+        const auto top = view->model()->index(0, 0);
+        const auto last = view->model()->index(librarySize - 1, 0);
+        view->setCurrentIndex(top);
+        view->scrollTo(last, QAbstractItemView::PositionAtBottom);
+        QTRY_VERIFY(view->viewport()->rect().intersects(view->visualRect(last)));
+        QVERIFY(!view->viewport()->rect().intersects(view->visualRect(top)));
+        QTest::keyClick(view, Qt::Key_F, Qt::ControlModifier);
+        QTest::keyClick(search, Qt::Key_Down);
+        QVERIFY(view->hasFocus());
+        QTRY_VERIFY(view->viewport()->rect().intersects(view->visualRect(top)));
+        QCOMPARE(view->currentIndex(), top);
+        QCOMPARE(plays, 0);
+        view->setCurrentIndex(last);
+
+        QTest::keyClick(view, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(search->hasFocus());
+        QTest::keyClicks(search, "duo");
+        QCOMPARE(view->model()->rowCount(), 2);
+        QTest::keyClick(search, Qt::Key_Down);
+        QVERIFY(view->hasFocus());
+        QCOMPARE(view->currentIndex().row(), 0);
+        QCOMPARE(view->selectionModel()->selectedRows(0).size(), 1);
+        QCOMPARE(plays, 0);
+        QTest::keyClick(view, grid ? Qt::Key_Right : Qt::Key_Down);
+        QCOMPARE(view->currentIndex().row(), 1);
+        QTest::keyClick(view, Qt::Key_Return);
+        QCOMPARE(plays, 1);
+        QCOMPARE(played, Tracks({first, second}));
+        QCOMPARE(current, 1);
+
+        QTest::keyClick(view, Qt::Key_F, Qt::ControlModifier);
+        QCOMPARE(search->selectedText(), "duo");
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(plays, 2);
+        QCOMPARE(played, Tracks({first, second}));
+        QCOMPARE(current, 0);
+        QVERIFY(search->hasFocus());
+        search->selectAll();
+        QTest::keyClicks(search, "absent");
+        QCOMPARE(view->model()->rowCount(), 0);
+        QTest::keyClick(search, Qt::Key_Down);
+        QVERIFY(search->hasFocus());
+        QTest::keyClick(search, Qt::Key_Return);
+        QCOMPARE(plays, 2);
     }
 
     void accentSearchPreservesScriptsAndUpdatesAfterChanges() {
@@ -127,6 +261,59 @@ private slots:
         QCOMPARE(model->rowCount(), 3);
     }
 
+    void refiningPlaylistSearchKeepsDuplicatesAndRestoresBroaderResults() {
+        LibraryWidget page;
+        const auto sunset = song("Sunset", "Café", 1, 60000);
+        const auto sunrise = song("Sunrise", "Cafe", 2, 120000);
+        const auto moon = song("Moon", "Rook", 3, 180000);
+        page.setTracks({moon, sunrise, sunset});
+        page.setPlaylists({{"Mix", "mix.m3u", {sunset.path, moon.path, sunrise.path, sunset.path}}});
+        auto *scope = page.findChild<QComboBox *>("musicScope");
+        scope->setCurrentIndex(scope->findData("mix.m3u"));
+        auto *search = page.findChild<QLineEdit *>("localMusicSearch");
+        auto *table = page.findChild<QTableView *>("musicTable");
+        auto *play = page.findChild<QToolButton *>("playMusic");
+        auto *summary = page.findChild<QLabel *>("muted", Qt::FindDirectChildrenOnly);
+        QVERIFY(search && table && play && summary);
+        Tracks played;
+        connect(&page, &LibraryWidget::playRequested, this, [&](const Tracks &tracks) { played = tracks; });
+        search->setText("cafe");
+        play->click();
+        QCOMPARE(played, Tracks({sunset, sunrise, sunset}));
+        search->setText("CAFÉ   sun");
+        selectSong(table, 2);
+        search->setText("cafe suns");
+        QCOMPARE(table->model()->rowCount(), 2);
+        QVERIFY(table->selectionModel()->isRowSelected(1));
+        QVERIFY(summary->text().contains("2 min"));
+        search->setText("cafe sunset x");
+        QVERIFY(!play->isEnabled());
+        search->setText("cafe sunr");
+        play->click();
+        QCOMPARE(played, Tracks({sunrise}));
+        search->setText("cafe sun");
+        play->click();
+        QCOMPARE(played, Tracks({sunset, sunrise, sunset}));
+
+        auto *browse = page.findChild<QComboBox *>("browseMusic");
+        auto *group = page.findChild<QComboBox *>("musicGroup");
+        QVERIFY(browse && group);
+        scope->setCurrentIndex(0);
+        play->click();
+        QCOMPARE(played, Tracks({sunrise, sunset}));
+        browse->setCurrentText("Artists");
+        group->setCurrentIndex(group->findData("café"));
+        scope->setCurrentIndex(scope->findData("mix.m3u"));
+        play->click();
+        QCOMPARE(played, Tracks({sunset, sunset}));
+        group->setCurrentIndex(0);
+        play->click();
+        QCOMPARE(played, Tracks({sunset, sunrise, sunset}));
+        search->clear();
+        play->click();
+        QCOMPARE(played, Tracks({sunset, moon, sunrise, sunset}));
+    }
+
     void missingValuesStayLastInBothDirections() {
         LibraryWidget page;
         auto early = song("Zulu", "A", 2, 9000);
@@ -155,6 +342,71 @@ private slots:
         }
     }
 
+    void gridContextQueuesOnlyTheRequestedSongInRightToLeftLayout() {
+        LibraryWidget page;
+        page.setLayoutDirection(Qt::RightToLeft);
+        const auto first = song("Alpha", "Artist", 1, 90000);
+        const auto second = song("Zulu", "Artist", 2, 60000);
+        page.setTracks({first, second});
+        page.resize(860, 520);
+        page.findChild<QToolButton *>("toggleGrid")->click();
+        page.show();
+        auto *grid = page.findChild<QListView *>("musicGrid");
+        QTRY_VERIFY(grid->isVisible());
+        const auto index = grid->model()->index(1, 0);
+        const auto point = grid->visualRect(index).center();
+        QCOMPARE(grid->indexAt(point), index);
+        Tracks next;
+        connect(&page, &LibraryWidget::playNextRequested, this, [&](const Tracks &rows) { next = rows; });
+        emit grid->customContextMenuRequested(point);
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        auto *playNext = menu->findChild<QAction *>("playNextMusic");
+        QVERIFY(playNext);
+        playNext->trigger();
+        menu->close();
+        QCOMPARE(next, Tracks{second});
+        QCOMPARE(grid->currentIndex(), index);
+    }
+
+    void moreActionsRespectsDeselection_data() {
+        QTest::addColumn<bool>("grid");
+        QTest::newRow("table") << false;
+        QTest::newRow("grid") << true;
+    }
+
+    void moreActionsRespectsDeselection() {
+        QFETCH(bool, grid);
+        LibraryWidget page;
+        const auto first = song("Alpha", "Artist", 1, 90000);
+        const auto second = song("Zulu", "Artist", 2, 60000);
+        page.setTracks({first, second});
+        page.resize(860, 520);
+        if (grid) page.findChild<QToolButton *>("toggleGrid")->click();
+        page.show();
+        auto *view = page.findChild<QAbstractItemView *>(grid ? "musicGrid" : "musicTable");
+        QVERIFY(view);
+        QTRY_VERIFY(view->isVisible());
+        const auto secondIndex = view->model()->index(1, 0);
+        const auto point = view->visualRect(secondIndex).center();
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        QVERIFY(view->selectionModel()->isSelected(secondIndex));
+        QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, point);
+        QVERIFY(!view->selectionModel()->hasSelection());
+        QCOMPARE(view->currentIndex(), secondIndex);
+
+        Tracks next;
+        connect(&page, &LibraryWidget::playNextRequested, this, [&](const Tracks &rows) { next = rows; });
+        page.findChild<QToolButton *>("musicActions")->click();
+        QVERIFY(!view->selectionModel()->hasSelection());
+        QVERIFY(!page.findChild<QAction *>("hideSelection"));
+        auto *action = page.findChild<QAction *>("playNextMusic");
+        QVERIFY(action);
+        action->trigger();
+        QCOMPARE(next, Tracks({first, second}));
+        QVERIFY(!view->selectionModel()->hasSelection());
+    }
+
     void playNextUsesDisplayedOccurrences_data() {
         QTest::addColumn<bool>("selection");
         QTest::newRow("visible playlist") << false;
@@ -171,7 +423,7 @@ private slots:
         page.findChild<QComboBox *>("musicScope")->setCurrentIndex(1);
         auto *table = page.findChild<QTableView *>("musicTable");
         if (selection) {
-            table->selectRow(2);
+            selectSong(table, 2);
             table->selectionModel()->select(table->model()->index(0, 0),
                                             QItemSelectionModel::Select | QItemSelectionModel::Rows);
         }
@@ -344,7 +596,7 @@ private slots:
         browse->setCurrentText("Subfolders");
         group->setCurrentIndex(group->findData("/generated/shows"));
         QCOMPARE(model->rowCount(), 2);
-        table->selectRow(1);
+        selectSong(table, 1);
         page.setTracks({concert, studio, encore});
         QCOMPARE(group->currentData().toString(), "/generated/shows");
         QCOMPARE(model->rowCount(), 2);
@@ -483,7 +735,7 @@ private slots:
         page.setSorting(8, Qt::AscendingOrder);
         QCOMPARE(changes, 0);
         QCOMPARE(model->index(0, 0).data().toString(), "Zulu");
-        table->selectRow(0);
+        selectSong(table, 0);
         sort->setCurrentText("Modified");
         QCOMPARE(model->index(0, 0).data().toString(), "Alpha");
         QVERIFY(table->selectionModel()->isRowSelected(1));
@@ -497,7 +749,7 @@ private slots:
         table->clearSelection();
         page.setPlaylists({{"Concert", "concert.m3u", {small.path, large.path, small.path}}});
         scope->setCurrentIndex(scope->findData("concert.m3u"));
-        table->selectRow(2);
+        selectSong(table, 2);
         sort->setCurrentText("Modified");
         QVERIFY(table->selectionModel()->isRowSelected(2));
         QVERIFY(!table->selectionModel()->isRowSelected(1));
@@ -532,7 +784,7 @@ private slots:
         page.findChild<QAction *>("hideExplicit")->trigger();
         QVERIFY(showExplicit);
         auto *table = page.findChild<QTableView *>("musicTable");
-        table->selectRow(0);
+        selectSong(table, 0);
         page.findChild<QToolButton *>("musicActions")->click();
         auto *pair = page.findChild<QAction *>("pairMusicVideo");
         QVERIFY(pair);
@@ -587,13 +839,13 @@ private slots:
         clip.cueRevision = FileRevision{};
         page.setTracks({clip});
         auto *table = page.findChild<QTableView *>("musicTable");
-        table->selectRow(0);
+        selectSong(table, 0);
         page.setTracks({clip});
         QVERIFY(table->selectionModel()->isRowSelected(0));
         ++clip.cueEndUs;
         page.setTracks({clip});
         QVERIFY(!table->selectionModel()->hasSelection());
-        table->selectRow(0);
+        selectSong(table, 0);
         ++clip.cueRevision->modifiedNs;
         page.setTracks({clip});
         QVERIFY(!table->selectionModel()->hasSelection());
@@ -616,7 +868,7 @@ private slots:
         browse->setCurrentText("Artists");
         group->setCurrentIndex(group->findText("Rook", Qt::MatchStartsWith));
         search->setText("Rook");
-        table->selectRow(0);
+        selectSong(table, 0);
         QCOMPARE(table->model()->rowCount(), 1);
         page.findChild<QToolButton *>("musicActions")->click();
         auto *menu = page.findChild<QMenu *>(QString(), Qt::FindDirectChildrenOnly);
@@ -715,7 +967,7 @@ private slots:
             page.setTracks(rows);
             table->setCurrentIndex(table->model()->index(0, 0));
             if (all) table->selectAll();
-            else table->selectRow(0);
+            else selectSong(table, 0);
             actions->click();
             auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
             return menu ? menu->findChild<QAction *>("editAlbumTags") : nullptr;
@@ -830,6 +1082,72 @@ private slots:
         QVERIFY(invalid);
         QVERIFY(renamed);
         QCOMPARE(*renamed, "Café #2.mp3");
+    }
+
+    void switchingToGridKeepsSongSelectedFromArtistColumnInView() {
+        LibraryWidget page;
+        Tracks songs;
+        for (int i = 0; i < 100; ++i)
+            songs.append(song(QString::number(i), "Artist", i + 1, 4000));
+        page.setTracks(songs);
+        page.resize(860, 520);
+        page.show();
+        auto *table = page.findChild<QTableView *>("musicTable");
+        auto *grid = page.findChild<QListView *>("musicGrid");
+        auto *toggle = page.findChild<QToolButton *>("toggleGrid");
+        QVERIFY(table && grid && toggle);
+        QTRY_VERIFY(table->isVisible());
+        selectSong(table, 0);
+        const auto artist = table->model()->index(songs.size() - 1, 1);
+        table->scrollTo(artist);
+        QTRY_VERIFY(table->viewport()->rect().contains(table->visualRect(artist).center()));
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::ControlModifier, table->visualRect(artist).center());
+        QCOMPARE(table->currentIndex(), artist);
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 2);
+
+        toggle->click();
+        QTRY_VERIFY(grid->isVisible());
+        const auto title = artist.siblingAtColumn(0);
+        QCOMPARE(grid->currentIndex(), title);
+        QTRY_VERIFY(grid->viewport()->rect().intersects(grid->visualRect(title)));
+        QVERIFY(grid->selectionModel()->isRowSelected(0));
+        QVERIFY(grid->selectionModel()->isRowSelected(title.row()));
+        QCOMPARE(grid->selectionModel()->selectedRows().size(), 2);
+    }
+
+    void gridFillsAvailableWidthAndKeepsSelection() {
+        LibraryWidget page;
+        page.setArtworkEnabled(false);
+        Tracks songs;
+        for (int i = 0; i < 40; ++i)
+            songs.append(song(QString::number(i), "Artist", i + 1, 4000));
+        page.setTracks(songs);
+        page.resize(420, 600);
+        page.show();
+        auto *toggle = page.findChild<QToolButton *>("toggleGrid");
+        auto *grid = page.findChild<QListView *>("musicGrid");
+        QVERIFY(toggle && grid);
+        QTest::keyClick(toggle, Qt::Key_Space);
+        QTRY_VERIFY(grid->isVisible());
+        const auto selected = grid->model()->index(1, 0);
+        grid->setCurrentIndex(selected);
+        const auto firstRowFits = [grid] {
+            const auto viewport = grid->viewport()->rect();
+            const int cellWidth = grid->gridSize().width();
+            if (cellWidth <= 0) return false;
+            const int columns = viewport.width() / cellWidth;
+            if (columns < 2) return false;
+            const auto first = grid->visualRect(grid->model()->index(0, 0));
+            const auto last = grid->visualRect(grid->model()->index(columns - 1, 0));
+            const int gap = grid->isRightToLeft() ? last.left() - viewport.left() : viewport.right() - last.right();
+            return first.top() == last.top() && viewport.contains(last) && gap <= columns;
+        };
+        for (int width : {420, 1000, 720, 420}) {
+            page.resize(width, 600);
+            QTRY_VERIFY(firstRowFits());
+            QCOMPARE(grid->currentIndex(), selected);
+            QVERIFY(grid->selectionModel()->isSelected(selected));
+        }
     }
 
     void scanActionsAndNarrowGrid() {

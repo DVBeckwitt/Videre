@@ -1,24 +1,37 @@
 #include "media_relay.h"
 #include "core/modules.h"
+#include "core/sources.h"
 #include "playback/sponsor_notice.h"
 #include "playback/sound_panel.h"
 #include "playback/transport_button.h"
+#include "playback/video_surface.h"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDataStream>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFile>
+#include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalSpy>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimeLine>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#include <QApplication>
+#include <QStyleHints>
+#endif
+#include <algorithm>
 #include <clocale>
 #include <limits>
 
@@ -36,6 +49,24 @@ struct Player {
         delete views.player;
         delete views.transport;
         delete views.queue;
+    }
+
+    QMenu *sleepMenu() const {
+        auto *options = views.player->findChild<QToolButton *>("playbackOptions");
+        if (!options || !options->isVisible())
+            return nullptr;
+        options->click();
+        auto *menu = options->findChild<QMenu *>("playerMenu");
+        if (!menu)
+            return nullptr;
+        for (auto *action : menu->actions()) {
+            if (action->text() == "Sleep timer…" && action->isEnabled()) {
+                menu->close();
+                action->trigger();
+                return options->findChild<QMenu *>("sleepMenu");
+            }
+        }
+        return nullptr;
     }
 
     MediaItem pattern() const {
@@ -56,6 +87,42 @@ struct Player {
         item.durationMs = 4000;
         item.extra = {{"openedFile", true}, {"cueStartUs", 1000000}, {"cueEndUs", 5000000}};
         return item;
+    }
+};
+
+struct MatchedSong {
+    MediaItem song;
+    QUrl url;
+    QByteArray wav;
+
+    void prepare(Player &player) {
+        constexpr quint32 rate = 8000;
+        const QByteArray silence(4 * rate * sizeof(qint16), 0);
+        QDataStream stream(&wav, QIODevice::WriteOnly);
+        stream.setByteOrder(QDataStream::LittleEndian);
+        stream.writeRawData("RIFF", 4);
+        stream << quint32(36 + silence.size());
+        stream.writeRawData("WAVEfmt ", 8);
+        stream << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2)
+               << quint16(16);
+        stream.writeRawData("data", 4);
+        stream << quint32(silence.size());
+        stream.writeRawData(silence.constData(), silence.size());
+        QFile file(player.root.filePath("matched.wav"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(wav), wav.size());
+        file.close();
+        MediaItem local;
+        local.kind = Kind::LocalAudio;
+        local.url = QUrl::fromLocalFile(file.fileName());
+        local.extra["libraryPath"] = true;
+        url = local.url;
+        auto &sources = PlaybackSources::forApp(player.app);
+        sources.localSong = [local](const MediaItem &) { return local; };
+        player.app.setLocalValidator([local](const MediaItem &item) { return item.url == local.url; });
+        song.kind = Kind::Song;
+        song.id = "song0000001";
+        song.isPublic = true;
     }
 };
 } // namespace
@@ -122,6 +189,9 @@ private slots:
         PlayerState state;
         state.item.kind = Kind::Video;
         state.item.live = true;
+        state.hasVideo = true;
+        p.views.player->resize(800, 500);
+        p.views.player->show();
         state.status = PlaybackStatus::Playing;
         p.app.updateState(state);
         for (auto *view : {p.views.player, p.views.transport}) {
@@ -308,6 +378,423 @@ private slots:
         QVERIFY(p.store.setting("playbackPerformance").toMap().isEmpty());
     }
 
+    void videoSettingsApplyToPlayback() {
+        Player p;
+        auto *page = p.views.player;
+        page->resize(1000, 600);
+        page->show();
+        p.app.play(p.pattern());
+        emit p.app.pauseRequested(true);
+        QTRY_VERIFY(p.app.state().hasVideo && p.app.state().seekable);
+        auto *options = page->findChild<QToolButton *>("playbackOptions");
+        auto *sound = page->findChild<SoundPanel *>();
+        QVERIFY(options && sound);
+        options->click();
+        QPointer<QMenu> menu = options->findChild<QMenu *>("videoSettingsMenu");
+        QVERIFY(menu);
+        auto *stable = menu->findChild<QAction *>("stableVolume");
+        auto *voice = menu->findChild<QAction *>("voiceBoost");
+        auto *ambient = menu->findChild<QAction *>("ambientMode");
+        QVERIFY(stable && voice && ambient);
+        QCOMPARE(stable->isChecked(), sound->stableVolume());
+        QCOMPARE(voice->isChecked(), sound->voiceBoost());
+        QVERIFY(ambient->isChecked());
+        for (auto *action : {stable, voice, ambient}) {
+            QVERIFY(menu->actions().contains(action) && action->isCheckable() && action->isEnabled());
+            const bool before = action->isChecked();
+            action->trigger();
+            QVERIFY(menu);
+            QCOMPARE(action->isChecked(), !before);
+        }
+        QCOMPARE(sound->stableVolume(), stable->isChecked());
+        QCOMPARE(sound->voiceBoost(), voice->isChecked());
+        QVERIFY(!p.store.setting("ambientMode", true).toBool());
+        QVERIFY(!sound->isVisible());
+        for (const auto *name : {"videoSleep", "videoCaptions", "videoSpeed"}) {
+            auto *action = menu->findChild<QAction *>(name);
+            QVERIFY2(action && menu->actions().contains(action) && action->menu(), name);
+        }
+        auto *speed = menu->findChild<QAction *>("videoSpeed")->menu();
+        QAction *preset = nullptr;
+        for (auto *action : speed->actions())
+            if (action->data().toDouble() == 1.25)
+                preset = action;
+        QVERIFY(preset && preset->isEnabled());
+        QSignalSpy rates(&p.app, &App::rateRequested);
+        preset->trigger();
+        QCOMPARE(rates.size(), 1);
+        QCOMPARE(rates.first().first().toDouble(), 1.25);
+        QCOMPARE(p.app.state().rate, 1.25);
+    }
+
+    void videoSettingsDismissWithoutLeavingMenus() {
+        Player p;
+        auto *page = p.views.player;
+        page->resize(1000, 600);
+        page->show();
+        auto *video = page->findChild<VideoSurface *>("videoSurface");
+        auto *options = page->findChild<QToolButton *>("playbackOptions");
+        QVERIFY(video && options);
+        const auto first = p.pattern();
+        auto second = first;
+        second.id = "second";
+        p.app.playQueue({first, second});
+        emit p.app.pauseRequested(true);
+        enum class Dismiss { Gear, Escape, Next, Stop };
+        for (auto by : {Dismiss::Gear, Dismiss::Escape, Dismiss::Next, Dismiss::Stop}) {
+            QTRY_VERIFY(p.app.state().hasVideo && p.app.state().seekable);
+            video->showControls();
+            QVERIFY(video->isAncestorOf(options));
+            QTRY_COMPARE(video->childAt(options->mapTo(video, options->rect().center())), options);
+            QTest::mouseClick(options, Qt::LeftButton);
+            QPointer<QWidget> panel = video->findChild<QWidget *>("videoSettings");
+            QPointer<QMenu> menu = options->findChild<QMenu *>("playerMenu");
+            QVERIFY(panel && menu);
+            QVERIFY(!menu->isVisible() && !panel->isWindow());
+            QTRY_VERIFY(panel && panel->isVisible());
+            QVERIFY(video->rect().contains(QRect(panel->mapTo(video, QPoint()), panel->size())));
+            QCOMPARE(page->findChildren<QWidget *>("videoSettings").size(), 1);
+            QCOMPARE(options->findChildren<QMenu *>("videoSettingsMenu").size(), 1);
+            switch (by) {
+            case Dismiss::Gear:
+                QCOMPARE(video->childAt(options->mapTo(video, options->rect().center())), options);
+                QTest::mouseClick(options, Qt::LeftButton);
+                break;
+            case Dismiss::Escape:
+                QTest::keyClick(panel, Qt::Key_Escape);
+                break;
+            case Dismiss::Next:
+                p.app.next();
+                emit p.app.pauseRequested(true);
+                QTRY_COMPARE(p.app.state().item.id, second.id);
+                break;
+            case Dismiss::Stop:
+                p.app.stop();
+                break;
+            }
+            QTRY_VERIFY(!panel && !menu);
+        }
+    }
+
+    void directCaptionsCloseOnSelectionOrSecondClick() {
+        Player p;
+        auto *page = p.views.player;
+        page->resize(1000, 600);
+        page->show();
+        p.app.play(p.pattern());
+        emit p.app.pauseRequested(true);
+        QTRY_VERIFY(p.app.state().hasVideo && p.app.state().seekable);
+        auto *captions = page->findChild<QToolButton *>("playerCaptions");
+        QVERIFY(captions && captions->isEnabled());
+        for (bool chooseOff : {false, true}) {
+            captions->click();
+            QPointer<QWidget> panel = page->findChild<QWidget *>("videoSettings");
+            QVERIFY(panel && panel->isVisible());
+            if (chooseOff) {
+                const auto rows = panel->findChildren<QAbstractButton *>();
+                const auto off = std::find_if(rows.cbegin(), rows.cend(), [](auto *row) { return row->text() == "Off"; });
+                QVERIFY(off != rows.cend());
+                (*off)->click();
+            } else {
+                captions->click();
+            }
+            QTRY_VERIFY(!panel);
+        }
+        QCOMPARE(p.app.state().status, PlaybackStatus::Paused);
+    }
+
+    void videoGesturesUseClipRelativeChapters() {
+        Player p;
+        auto clip = p.pattern();
+        clip.extra["chapters"] = QJsonArray{QJsonObject{{"startMs", 0}}, QJsonObject{{"startMs", 1000}},
+                                            QJsonObject{{"startMs", 3000}}, QJsonObject{{"startMs", 5000}}};
+        auto *video = p.views.player->findChild<VideoSurface *>("videoSurface");
+        auto *back = p.views.player->findChild<QToolButton *>("collapsePlayer");
+        QVERIFY(video && back);
+        p.app.play(clip);
+        emit p.app.pauseRequested(true);
+        QTRY_VERIFY(p.app.state().seekable && p.app.state().hasVideo);
+        QSignalSpy seeks(&p.app, &App::seekRequested);
+        emit video->chapterStepRequested(true);
+        QCOMPARE(seeks.count(), 1);
+        QCOMPARE(seeks.takeFirst().at(0).toLongLong(), 2000);
+        QTRY_VERIFY(p.app.state().positionMs >= 2000);
+        emit video->chapterStepRequested(true);
+        QVERIFY(seeks.isEmpty());
+        emit video->chapterStepRequested(false);
+        QCOMPARE(seeks.count(), 1);
+        QCOMPARE(seeks.takeFirst().at(0).toLongLong(), 0);
+        QVERIFY(back->isHidden());
+        emit p.app.windowRequested("fullscreen-video");
+        QVERIFY(video->isFullscreen());
+        emit p.app.windowRequested("fullscreen-video");
+        QVERIFY(!video->isFullscreen());
+    }
+
+    void detachedVideoEpisodeUsesDirectionalSeekLabels() {
+        Player p;
+        MediaItem episode;
+        episode.kind = Kind::Episode;
+        episode.id = "episode";
+        episode.url = QUrl("https://fixture.invalid/episode.mp4");
+        episode.extra["mime"] = "video/mp4";
+        QSignalSpy resolves(&p.app, &App::resolveRequested);
+        p.app.play(episode);
+        emit p.app.pauseRequested(true);
+        QTRY_COMPARE(resolves.size(), 1);
+        Source source;
+        source.item = episode;
+        source.url = p.pattern().url;
+        emit p.app.resolved(resolves.first().first().toULongLong(), source);
+        QTRY_VERIFY(p.app.state().hasVideo && p.app.state().seekable);
+        auto *video = p.views.player->findChild<VideoSurface *>("videoSurface");
+        QVERIFY(video);
+        video->togglePictureInPicture();
+        auto *pip = video->findChild<QWidget *>("detachedVideo");
+        QVERIFY(pip);
+        auto labels = [pip] {
+            QStringList names;
+            for (auto *button : pip->findChildren<QToolButton *>())
+                names << button->accessibleName();
+            return names;
+        };
+        QVERIFY(labels().contains("Back 15 seconds"));
+        QVERIFY(labels().contains("Forward 30 seconds"));
+        p.store.setSetting("skipStep", 20);
+        QVERIFY(labels().contains("Back 15 seconds"));
+        QVERIFY(labels().contains("Forward 30 seconds"));
+    }
+
+    void startupPublishesOnlyChangedProperties_data() {
+        QTest::addColumn<bool>("music");
+        QTest::addColumn<int>("duration");
+        QTest::newRow("video cue") << false << 4000;
+        QTest::newRow("matched song") << true << 4000;
+        QTest::newRow("corrected song duration") << true << 5000;
+    }
+
+    void startupPublishesOnlyChangedProperties() {
+        QFETCH(bool, music);
+        QFETCH(int, duration);
+        Player p;
+        MediaItem item;
+        if (music) {
+            MatchedSong track;
+            track.prepare(p);
+            QVERIFY(track.url.isLocalFile());
+            item = track.song;
+        } else {
+            item = p.pattern();
+        }
+        item.durationMs = duration;
+
+        PlayerState previous;
+        QSignalSpy states(&p.app, &App::stateChanged);
+        connect(&p.app, &App::playRequested, p.views.player, [&] {
+            previous = p.app.state();
+            states.clear();
+        }, Qt::SingleShotConnection);
+        p.app.play(item);
+        QTRY_VERIFY(p.app.state().status == PlaybackStatus::Playing && p.app.state().seekable);
+        QTRY_COMPARE(p.app.state().durationMs, 4000);
+        QCOMPARE(p.app.state().hasVideo, !music);
+        QCOMPARE(p.app.state().item.key(), item.key());
+        QCOMPARE(previous.durationMs, duration);
+        QVERIFY(!states.isEmpty());
+        for (const auto &args : states) {
+            const auto state = args.first().value<PlayerState>();
+            QVERIFY(state.status != previous.status || state.durationMs != previous.durationMs ||
+                    state.seekable != previous.seekable || state.positionMs != previous.positionMs ||
+                    state.bufferedMs != previous.bufferedMs);
+            previous = state;
+        }
+    }
+
+    void artworkFollowsVisibilityAndPreferences_data() {
+        QTest::addColumn<bool>("library");
+        QTest::newRow("matched song") << true;
+        QTest::newRow("song thumbnail") << false;
+    }
+
+    void artworkFollowsVisibilityAndPreferences() {
+        QFETCH(bool, library);
+        Player p;
+        MatchedSong track;
+        track.prepare(p);
+        QVERIFY(track.url.isLocalFile());
+        track.song.thumbnail = QUrl("https://fixture.invalid/cover");
+        p.store.setSetting("autoplayNext", false);
+        p.store.setSetting("showThumbnails", false);
+        p.views.player->show();
+        QSignalSpy images(&p.app, &App::imageRequested);
+        QSignalSpy covers(&p.app, &App::localImageRequested);
+        QSignalSpy cancelled(&p.app, &App::cancelRequested);
+        if (!library)
+            PlaybackSources::forApp(p.app).localSong = {};
+        QSignalSpy resolve(&p.app, &App::resolveRequested);
+        p.app.play(track.song);
+        if (!library) {
+            QTRY_COMPARE(resolve.size(), 1);
+            Source source;
+            source.item = track.song;
+            source.url = track.url;
+            emit p.app.resolved(resolve.first().first().toULongLong(), source);
+        }
+        QTRY_VERIFY(p.app.state().status == PlaybackStatus::Playing && p.app.state().seekable);
+        QVERIFY(images.isEmpty() && covers.isEmpty());
+
+        p.views.player->hide();
+        p.store.setSetting("showThumbnails", true);
+        QCoreApplication::processEvents();
+        QVERIFY(images.isEmpty() && covers.isEmpty());
+        p.views.player->show();
+        auto &requests = library ? covers : images;
+        QTRY_COMPARE(requests.size(), 1);
+        const auto id = requests.first().first().toULongLong();
+        QCOMPARE(requests.first().at(2).toSize(), QSize(900, 900));
+        const auto key = library ? "localMusicArtwork" : "showThumbnails";
+        p.store.setSetting(key, false);
+        QVERIFY(cancelled.contains({id}));
+        auto *stage = p.views.player->findChild<QStackedWidget *>();
+        QVERIFY(stage && stage->currentWidget());
+        const auto coverColor = [stage] {
+            const auto image = stage->currentWidget()->grab().toImage();
+            return image.pixelColor(image.rect().center());
+        };
+        QImage cover(8, 8, QImage::Format_RGB32);
+        cover.fill(Qt::magenta);
+        const auto placeholder = coverColor();
+        emit p.app.imageReady(id, cover);
+        QCOMPARE(coverColor(), placeholder);
+        p.store.setSetting(key, true);
+        QTRY_COMPARE(requests.size(), 2);
+        const auto replacement = requests.last().first().toULongLong();
+        QVERIFY(replacement != id);
+        emit p.app.imageReady(replacement, cover);
+        QCOMPARE(coverColor(), QColor(Qt::magenta));
+
+        p.app.finished();
+        p.app.clearQueue();
+        p.store.setSetting(key, false);
+        p.store.setSetting(key, true);
+        QCoreApplication::processEvents();
+        QCOMPARE(requests.size(), 2);
+        QVERIFY((library ? images : covers).isEmpty());
+    }
+
+    void downloadMenuUsesResolvedSongSource() {
+        Player p;
+        MatchedSong track;
+        track.prepare(p);
+        QVERIFY(track.url.isLocalFile());
+        const auto &song = track.song;
+        const auto &wav = track.wav;
+        p.app.play(song);
+        QTRY_COMPARE(p.app.source().url, track.url);
+        QCOMPARE(p.app.state().item.key(), song.key());
+        QVERIFY(!p.app.state().item.url.isLocalFile());
+        auto check = [&](bool available) {
+            for (auto *view : {p.views.player, p.views.transport}) {
+                auto *options = view->findChild<QToolButton *>("playbackOptions");
+                QVERIFY(options);
+                options->click();
+                auto *menu = options->findChild<QMenu *>("playerMenu");
+                QVERIFY(menu);
+                QStringList actions;
+                for (auto *action : menu->actions())
+                    actions << action->text();
+                menu->close();
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                QVERIFY(actions.contains("Details"));
+                QCOMPARE(actions.contains("Download"), available);
+            }
+        };
+        check(false);
+        PlaybackSources::forApp(p.app).localSong = {};
+        QTcpServer server;
+        QVERIFY(test::serveMedia(server, wav, "audio/wav", wav.size()));
+        Source remote;
+        remote.lease = std::make_shared<int>(1);
+        remote.item = song;
+        remote.url = QUrl(QString("http://127.0.0.1:%1/song").arg(server.serverPort()));
+        QSignalSpy resolves(&p.app, &App::resolveRequested);
+        p.app.play(song);
+        QTRY_COMPARE(resolves.size(), 1);
+        emit p.app.resolved(resolves.first().first().toULongLong(), remote);
+        QCOMPARE(p.app.source().url, remote.url);
+        check(true);
+    }
+
+    void transcriptMenuMatchesTransportAvailability() {
+        Player p;
+        QFile pattern(p.pattern().url.toLocalFile());
+        QVERIFY(pattern.open(QIODevice::ReadOnly));
+        const auto body = pattern.readAll();
+        QTcpServer server;
+        QVERIFY(test::serveMedia(server, body, "application/octet-stream", body.size()));
+        Source source;
+        source.lease = std::make_shared<int>(1);
+        source.url = QUrl(QString("http://127.0.0.1:%1/pattern").arg(server.serverPort()));
+        source.item.id = "video000001";
+        source.item.instanceId = "fixture";
+        source.item.extra["captions"] = QJsonArray{QJsonObject{{"label", "English"}}};
+        p.views.player->resize(1000, 600);
+        p.views.player->show();
+        auto *options = p.views.player->findChild<QToolButton *>("playbackOptions");
+        auto *copy = p.views.player->findChild<QToolButton *>("copyTranscript");
+        auto *show = p.views.player->findChild<QToolButton *>("showTranscript");
+        QVERIFY(options && copy && show);
+        QSignalSpy resolves(&p.app, &App::resolveRequested);
+        p.app.play(source.item);
+        QTRY_COMPARE(resolves.size(), 1);
+        emit p.app.resolved(resolves.first().first().toULongLong(), source);
+        auto state = p.app.state();
+        auto check = [&](bool available) {
+            p.app.updateState(state);
+            QCOMPARE(copy->isEnabled(), available);
+            QCOMPARE(show->isEnabled(), available);
+            options->click();
+            auto *menu = options->findChild<QMenu *>("playerMenu");
+            QVERIFY(menu);
+            QStringList actions;
+            for (auto *action : menu->actions())
+                actions << action->text();
+            if (available) {
+                state.status = PlaybackStatus::Loading;
+                p.app.updateState(state);
+                for (auto *action : menu->actions())
+                    if (action->text() == "Copy transcript" || action->text() == "Open transcript…")
+                        QVERIFY(!action->isEnabled());
+                state.status = PlaybackStatus::Paused;
+                p.app.updateState(state);
+            }
+            menu->close();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QCOMPARE(actions.contains("Copy transcript"), available);
+            QCOMPARE(actions.contains("Open transcript…"), available);
+        };
+        state.status = PlaybackStatus::Loading;
+        check(false);
+        state.status = PlaybackStatus::Paused;
+        check(true);
+        state.item.instanceId.clear();
+        check(false);
+        state.item.instanceId = "fixture";
+        state.item.id = "invalid";
+        check(false);
+        state.item.id = source.item.id;
+        state.item.extra["captions"] = QJsonArray{QJsonObject{{"label", "  "}}};
+        check(false);
+        source.lease.reset();
+        source.url = QUrl::fromLocalFile(pattern.fileName());
+        p.app.play(source.item);
+        QTRY_COMPARE(resolves.size(), 2);
+        emit p.app.resolved(resolves.last().first().toULongLong(), source);
+        state = p.app.state();
+        state.status = PlaybackStatus::Paused;
+        check(false);
+    }
+
     void pauseWhileResolving() {
         Player p;
         p.app.play(p.pattern());
@@ -319,29 +806,110 @@ private slots:
         QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
     }
 
+    void videoStartupShowsLoadingUntilReady() {
+        Player p;
+        p.views.player->resize(800, 500);
+        p.views.player->show();
+        auto *video = p.views.player->findChild<QWidget *>("videoSurface");
+        auto *loading = p.views.player->findChild<QWidget *>("videoLoading");
+        QVERIFY(video && loading);
+        auto *rotation = loading->findChild<QTimeLine *>();
+        QVERIFY(rotation);
+        QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+        MediaItem item;
+        item.kind = Kind::Video;
+        item.id = "video000001";
+        QSignalSpy resolves(&p.app, &App::resolveRequested);
+        p.app.play(item);
+        QVERIFY(loading->isVisible() && !video->isVisible());
+        QTRY_COMPARE(resolves.size(), 1);
+        const auto frame = loading->grab().toImage();
+        const auto outside = loading->palette().color(QPalette::Window);
+        const auto inset = qRound(8 * frame.devicePixelRatio());
+        for (int x : {0, frame.width() - 1}) {
+            for (int y : {0, frame.height() - 1}) {
+                QCOMPARE(frame.pixelColor(x, y), outside);
+                QCOMPARE(frame.pixelColor(x ? x - inset : inset, y ? y - inset : inset), QColor(Qt::black));
+            }
+        }
+        QCOMPARE(frame.pixelColor(frame.rect().center()), QColor(Qt::black));
+        bool ring = false;
+        for (int x = 0; x < frame.width(); ++x)
+            ring |= frame.pixelColor(x, frame.height() / 2) != QColor(Qt::black);
+        QVERIFY(ring);
+        p.views.player->hide();
+        QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+        p.views.player->show();
+        p.store.setSetting("reduceMotion", true);
+        QVERIFY(loading->isVisible());
+        QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+        p.store.setSetting("reduceMotion", false);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        if (qApp->styleHints()->accessibility()->motionPreference() == Qt::MotionPreference::ReducedMotion)
+            QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+        else
+#endif
+        {
+            QSignalSpy frames(rotation, &QTimeLine::frameChanged);
+            QTRY_VERIFY(!frames.isEmpty());
+        }
+        Source source;
+        source.item = item;
+        source.url = p.pattern().url;
+        emit p.app.resolved(resolves.first().first().toULongLong(), source);
+        QVERIFY(p.app.state().hasVideo && loading->isVisible());
+        QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
+        QVERIFY(video->isVisible() && !loading->isVisible());
+        QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+        auto buffering = p.app.state();
+        buffering.status = PlaybackStatus::Loading;
+        p.app.updateState(buffering);
+        QVERIFY(video->isVisible() && !loading->isVisible());
+        p.app.stop();
+        QCOMPARE(rotation->state(), QTimeLine::NotRunning);
+    }
+
     void modeBeforeMediaLoads() {
         Player p;
+        p.views.player->show();
         auto *mode = p.views.player->findChild<QLabel *>("playerMode");
-        QVERIFY(mode);
+        auto *loading = p.views.player->findChild<QWidget *>("videoLoading");
+        auto *timer = p.views.player->findChild<QToolButton *>("sleepTimer");
+        QVERIFY(mode && loading && timer);
         auto state = p.app.state();
         state.item.title = "Shared title";
         state.item.kind = Kind::Video;
         state.status = PlaybackStatus::Loading;
         p.app.updateState(state);
         QCOMPARE(mode->text(), "Watch");
+        QVERIFY(!mode->isVisible() && !timer->isVisible());
+        QVERIFY(loading->isVisible());
         state.error = "No playable stream";
         state.status = PlaybackStatus::Error;
         p.app.updateState(state);
         QCOMPARE(mode->text(), "Watch");
+        QVERIFY(!loading->isVisible());
         state.item.kind = Kind::Song;
         p.app.updateState(state);
         QCOMPARE(mode->text(), "Music");
+        QVERIFY(mode->isVisible() && timer->isVisible());
+        state.status = PlaybackStatus::Loading;
+        state.error.clear();
+        p.app.updateState(state);
+        QVERIFY(!loading->isVisible());
         state.item.kind = Kind::Episode;
         p.app.updateState(state);
         QCOMPARE(mode->text(), "Podcast");
+        QVERIFY(mode->isVisible() && timer->isVisible());
+        QVERIFY(!loading->isVisible());
         state.item.kind = Kind::LocalVideo;
         p.app.updateState(state);
         QCOMPARE(mode->text(), "Watch");
+        QVERIFY(!mode->isVisible() && !timer->isVisible());
+        QVERIFY(loading->isVisible());
+        state.casting = true;
+        p.app.updateState(state);
+        QVERIFY(!loading->isVisible());
     }
 
     void privateAndUnleasedSources() {
@@ -524,13 +1092,7 @@ private slots:
         second.id = "second";
         p.app.playQueue({first, second});
         QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
-        auto *sleep = p.views.player->findChild<QToolButton *>("sleepTimer");
-        QVERIFY(sleep);
-        auto timerMenu = [sleep, &p] {
-            sleep->click();
-            return p.views.player->findChild<QMenu *>("sleepMenu");
-        };
-        auto *menu = timerMenu();
+        auto *menu = p.sleepMenu();
         QVERIFY(menu && !menu->actions().isEmpty());
         menu->actions().first()->trigger();
         menu->close();
@@ -538,11 +1100,11 @@ private slots:
         p.app.next();
         QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
         QCOMPARE(p.app.state().item.id, second.id);
-        menu = timerMenu();
+        menu = p.sleepMenu();
         QVERIFY(menu && menu->actions().last()->isEnabled());
         p.app.stop();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        menu = timerMenu();
+        menu = p.sleepMenu();
         QVERIFY(menu && !menu->actions().last()->isEnabled());
     }
 
@@ -554,10 +1116,9 @@ private slots:
         second.id = "second";
         p.app.playQueue({first, second});
         QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
-        auto *timer = p.views.player->findChild<QToolButton *>("sleepTimer");
-        QVERIFY(timer);
-        timer->click();
-        auto *custom = timer->findChild<QAction *>("customSleepTimer");
+        auto *menu = p.sleepMenu();
+        QVERIFY(menu);
+        auto *custom = menu->findChild<QAction *>("customSleepTimer");
         QVERIFY(custom && custom->isEnabled());
         custom->trigger();
         QPointer<QDialog> dialog = p.views.player->findChild<QDialog *>("sleepDialog");
@@ -651,8 +1212,9 @@ private slots:
         QTRY_VERIFY(p.app.state().seekable);
         QCOMPARE(p.app.state().durationMs, 4000);
         auto *play = p.views.player->findChild<QToolButton *>("playerPlay");
-        QVERIFY(play);
-        play->click();
+        auto *video = p.views.player->findChild<VideoSurface *>("videoSurface");
+        QVERIFY(video && play && !play->isHidden());
+        QTest::mouseClick(video, Qt::LeftButton);
         QTRY_COMPARE(p.app.state().status, PlaybackStatus::Paused);
         emit p.app.seekRequested(1500);
         QTRY_VERIFY(qAbs(p.app.state().positionMs - 1500) < 100);
@@ -680,6 +1242,147 @@ private slots:
         p.app.clearQueue();
         QCOMPARE(p.app.state().status, PlaybackStatus::Stopped);
         QCOMPARE(p.app.currentIndex(), -1);
+    }
+
+    void videoClickCancelsPendingResolution() {
+        Player p;
+        p.views.player->show();
+        MediaItem item;
+        item.kind = Kind::Video;
+        item.id = "video000002";
+        QSignalSpy resolves(&p.app, &App::resolveRequested);
+        p.app.play(item);
+        QTRY_COMPARE(resolves.size(), 1);
+        auto *loading = p.views.player->findChild<QWidget *>("videoLoading");
+        auto *play = p.views.player->findChild<QToolButton *>("playerPlay");
+        auto *controls = p.views.player->findChild<QWidget *>("playerControls");
+        QVERIFY(loading && loading->isVisible() && play && play->isHidden() && controls);
+        QTRY_VERIFY(loading->rect().contains(
+            loading->mapFromGlobal(controls->mapToGlobal(controls->rect().center()))));
+        QTest::mouseClick(loading, Qt::LeftButton);
+        QTRY_COMPARE(p.app.state().status, PlaybackStatus::Stopped);
+        QVERIFY(!loading->isVisible());
+    }
+
+    void closeScrolledPlayerWhilePaused() {
+        Player p;
+        QPointer<QWidget> controls;
+        {
+            QScrollArea window;
+            window.resize(800, 400);
+            auto *page = p.views.player;
+            page->resize(760, 500);
+            window.setWidget(page);
+            p.views.player = nullptr;
+            window.show();
+            p.app.play(p.pattern());
+            QTRY_COMPARE(p.app.state().status, PlaybackStatus::Playing);
+            p.app.toggle();
+            QTRY_COMPARE(p.app.state().status, PlaybackStatus::Paused);
+            auto *video = page->findChild<VideoSurface *>("videoSurface");
+            controls = page->findChild<QWidget *>("playerControls");
+            QVERIFY(video && controls && video->isAncestorOf(controls));
+            window.ensureWidgetVisible(controls);
+            video->showControls();
+            auto *effect = qobject_cast<QGraphicsOpacityEffect *>(controls->graphicsEffect());
+            QVERIFY(effect);
+            QTRY_COMPARE(effect->opacity(), 1.);
+            window.close();
+        }
+        QVERIFY(!controls);
+    }
+
+    void videoControlsRevealInsideTheFrameWithoutReflow() {
+        Player p;
+        auto *page = p.views.player;
+        page->resize(800, 500);
+        page->show();
+        auto state = p.app.state();
+        state.item.kind = Kind::Video;
+        state.status = PlaybackStatus::Playing;
+        state.hasVideo = state.seekable = true;
+        state.durationMs = 60000;
+        p.app.updateState(state);
+        auto *frame = page->findChild<QWidget *>("videoBox");
+        auto *video = page->findChild<VideoSurface *>("videoSurface");
+        auto *timeline = page->findChild<QWidget *>("videoTimeline");
+        auto *controls = page->findChild<QWidget *>("playerControls");
+        auto *seek = page->findChild<QSlider *>("playerSeek");
+        auto *volume = page->findChild<QSlider *>("playerVolume");
+        auto *options = page->findChild<QToolButton *>("playbackOptions");
+        auto *mode = page->findChild<QLabel *>("playerMode");
+        auto *timer = page->findChild<QToolButton *>("sleepTimer");
+        QVERIFY(frame && video && timeline && controls && seek && volume && options && mode && timer);
+        auto *effect = qobject_cast<QGraphicsOpacityEffect *>(controls->graphicsEffect());
+        QVERIFY(effect && !mode->isVisible() && !timer->isVisible());
+        page->setFocus(Qt::TabFocusReason);
+        QTest::mouseMove(page, QPoint(1, 1));
+        QTRY_COMPARE(effect->opacity(), 0.);
+        QTRY_COMPARE(controls->height(), controls->sizeHint().height());
+        QVERIFY(!timeline->updatesEnabled());
+        state.positionMs = 30000;
+        p.app.updateState(state);
+        QCOMPARE(seek->value(), 30000);
+        const int compactHeight = controls->height();
+        for (bool theater : {true, false}) {
+            emit p.app.windowRequested(theater ? "theater-on" : "theater-off");
+            if (theater)
+                QTRY_VERIFY(controls->height() > compactHeight);
+            else
+                QTRY_COMPARE(controls->height(), compactHeight);
+            QTRY_COMPARE(controls->height(), controls->sizeHint().height());
+            const QRect picture(video->mapTo(frame, QPoint()), video->size());
+            const QRect bar(controls->mapTo(frame, QPoint()), controls->size());
+            QCOMPARE(picture.width(), frame->width());
+            QVERIFY(qAbs(picture.bottom() - frame->rect().bottom()) <= 2);
+            QCOMPARE(bar.left(), picture.left());
+            QCOMPARE(bar.width(), picture.width());
+            QVERIFY(qAbs(bar.bottom() - picture.bottom()) <= 2);
+            QVERIFY(bar.top() > picture.top() && bar.top() < picture.bottom());
+            QCOMPARE(timeline->mapTo(frame, QPoint()), bar.topLeft());
+            QCOMPARE(timeline->width(), picture.width());
+            QVERIFY(controls->testAttribute(Qt::WA_TransparentForMouseEvents));
+            const auto seekPoint = seek->mapTo(frame, seek->rect().center());
+            QCOMPARE(frame->childAt(seekPoint), video);
+            for (auto *control : QList<QWidget *>{seek, volume, options}) {
+                QVERIFY(control->isVisible());
+                QVERIFY(bar.contains(QRect(control->mapTo(frame, QPoint()), control->size())));
+            }
+            const auto background = [frame, bar] {
+                const auto image = frame->grab().toImage();
+                const auto sample = bar.topLeft() + QPoint(2, bar.height() / 2);
+                return image.pixelColor(sample * image.devicePixelRatio());
+            };
+            QCOMPARE(background(), QColor(Qt::black));
+            emit video->pointerHovered(true);
+            emit video->controlsRequested();
+            QTRY_COMPARE(effect->opacity(), 1.);
+            QVERIFY(!controls->testAttribute(Qt::WA_TransparentForMouseEvents));
+            QCOMPARE(frame->childAt(seekPoint), seek);
+            QVERIFY(timeline->updatesEnabled());
+            QCOMPARE(seek->value(), 30000);
+            QCOMPARE(background(), QColor(Qt::black));
+            QCOMPARE(timeline->palette().windowText().color(), QColor(Qt::white));
+            seek->setFocus(Qt::TabFocusReason);
+            QTRY_VERIFY(seek->hasFocus());
+            emit video->pointerHovered(false);
+            emit video->controlsLeft();
+            QCoreApplication::processEvents();
+            QCOMPARE(effect->opacity(), 1.);
+            page->setFocus(Qt::TabFocusReason);
+            QTRY_COMPARE(effect->opacity(), 0.);
+            QVERIFY(!timeline->updatesEnabled());
+            QCOMPARE(QRect(video->mapTo(frame, QPoint()), video->size()), picture);
+            QCOMPARE(QRect(controls->mapTo(frame, QPoint()), controls->size()), bar);
+        }
+        state.item.kind = Kind::Song;
+        state.hasVideo = false;
+        p.app.updateState(state);
+        QVERIFY(!controls->graphicsEffect());
+        QVERIFY(!controls->testAttribute(Qt::WA_TransparentForMouseEvents));
+        QVERIFY(mode->isVisible() && timer->isVisible());
+        QVERIFY(timeline->updatesEnabled());
+        QVERIFY(page->findChild<QToolButton *>("playerPlay")->isVisible());
     }
 };
 

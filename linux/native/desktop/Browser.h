@@ -15,6 +15,9 @@ class Browser final : public QObject {
 public:
     Browser(App &app, Catalog *view);
     void open(const QString &route, const MediaItem &item = {});
+    static MediaItem musicSection(const QString &section, const QString &choice = {});
+    static QStringList musicGenres();
+    static QStringList musicMoods();
     static QStringList playlists(const Store &store);
     static QUrl itemLink(const MediaItem &item);
     static bool canFindSimilarSongs(const Store &store, const MediaItem &item);
@@ -22,6 +25,7 @@ public:
     bool isSearch() const { return route_ == "search" || route_ == "music-search"; }
     void showSearchDraft();
     void cancel();
+    bool canResumeRoute(const QString &route) const { return hasPage_ && route == route_; }
     bool canResume(const QString &route, const MediaItem &item) const;
     void reload();
     void activate(const MediaItem &item);
@@ -37,11 +41,11 @@ private:
     void requestNext();
     void receive(quint64 id, const Result &result);
     void refreshAccountPage();
+    void refreshOnRepeat();
     void showCollection();
     void showPlaylists();
     QString createPlaylist(const QString &previous = {});
     void addToPlaylist(MediaItem item);
-    void move(const MediaItem &item, int delta);
 
     App &app_;
     Store &store_;

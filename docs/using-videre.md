@@ -129,7 +129,7 @@ Videre for Linux uses C++20, Qt 6.4 or later and libmpv. It runs on X11 and Wayl
 
 #### Install and launch Videre
 
-Download the **Linux beta** for Ubuntu 24.04 x86-64 from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest). Choose `videre-linux-x64-beta.tar.gz`. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
+Download **Videre for Linux** for Ubuntu 24.04 x86-64 from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest). Choose `videre-linux-x64.tar.gz`. After installing the system libraries below, extract the archive in your file manager. Open **Install Videre** in the extracted folder and confirm **Install**. You can also open **videre** and choose **Settings → Help & support → Install or remove Videre…**.
 
 Search for **Videre** in your application launcher. The desktop shortcut starts the app directly and includes actions for Music, Search, Library and Shuffle. Installation applies to the current user. Updating or uninstalling keeps profiles, settings, downloads and local music.
 
@@ -139,7 +139,7 @@ Install the runtime libraries on Ubuntu 24.04 using the following command.
 
 ```sh
 sudo apt-get install libmpv2 ffmpeg libarchive13t64 libsecret-1-0 libssl3t64 \
-  libsqlite3-0 libqt6widgets6t64 libqt6network6t64 libqt6sql6-sqlite \
+  libsqlite3-0 libqt6widgets6t64 libqt6opengl6t64 libqt6network6t64 libqt6sql6-sqlite \
   libqt6concurrent6t64 libqt6xml6t64 qt6-qpa-plugins qt6-image-formats-plugins \
   qt6-wayland libicu74 libstemmer0d libxml2 zlib1g
 ```

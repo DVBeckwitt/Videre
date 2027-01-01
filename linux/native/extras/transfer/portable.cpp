@@ -6,6 +6,7 @@
 #include "files.h"
 #include "core/models.h"
 #include "core/community_rules.h"
+#include "core/portable.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -46,7 +47,8 @@ const QMap<QString, Toggle> switches{{"player-shuffle", {"shuffle"}},
                                      {"device-music-artwork-loading", {"localMusicArtwork"}},
                                      {"downloads-wifi-only", {"downloadWifiOnly"}},
                                      {"hide-suggested-videos", {"showRelated", true}},
-                                     {"hide-comments-by-default", {"showComments", true}},
+                                     {"hide-comments-by-default", {"hideCommentsByDefault"}},
+                                     {"skip-exponentially", {"skipExponentially"}},
                                      {"use-sponsor-block", {"sponsorBlock"}},
                                      {"black-background", {"blackBackground"}},
                                      {"use-search-history", {"rememberSearch"}}};
@@ -67,6 +69,7 @@ const QMap<QString, QString> palettes{{"classicPurple", "purple"},
                                       {"dynamicColors", "dynamic"},
                                       {"gruvbox", "gruvbox"}};
 constexpr int searchLimit = 30;
+constexpr int androidSkipStepLimit = 600;
 constexpr double androidSubtitleDefault = 14.;
 const QRegularExpression localeCode(R"(\A[a-z]{2,3}(?:[_-][A-Za-z0-9]{2,8})*\z)");
 const QRegularExpression countryCode(R"(\A[A-Z]{2}\z)");
@@ -308,6 +311,14 @@ QJsonObject readSettings(const QJsonArray &settings, QJsonObject &collections, Q
             check(text == "true" || text == "false", key);
             const auto toggle = switches.value(key);
             preferences.insert(toggle.key, (text == "true") != toggle.inverted);
+        } else if (key == "skip-step") {
+            bool ok = false;
+            const int seconds = text.toInt(&ok);
+            check(ok && seconds > 0 && seconds <= androidSkipStepLimit, key);
+            if (profile::portableSetting("skipStep", seconds))
+                preferences.insert("skipStep", seconds);
+            else
+                warn(warnings, tr("An unsupported video seek interval was skipped."));
         } else if (exceptionLists.contains(key)) {
             check(text.size() <= community::maxExceptionText, key);
             const auto exceptions = QJsonDocument::fromJson(text.toUtf8());
@@ -630,10 +641,15 @@ QJsonObject writeAndroid(const QJsonObject &profile, QStringList &warnings, bool
         settings.append(QJsonObject{{"name", key}, {"value", value}});
     };
     for (auto it = switches.constBegin(); it != switches.constEnd(); ++it) {
-        const auto pref = preferences.value(it.value().key);
+        auto pref = preferences.value(it.value().key);
+        if (it.key() == "hide-comments-by-default" && preferences.contains("showComments"))
+            pref = !preferences.value("showComments").toBool() || pref.toBool();
         if (pref.isBool())
             addSetting(it.key(), pref.toBool() != it.value().inverted ? "true" : "false");
     }
+    const auto step = preferences.value("skipStep");
+    if (profile::portableSetting("skipStep", step))
+        addSetting("skip-step", QString::number(step.toInt()));
     for (const auto &key : exceptionLists) {
         if (!preferences.contains(key))
             continue;

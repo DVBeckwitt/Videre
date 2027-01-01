@@ -2,8 +2,10 @@
 #include "AccountHistory.h"
 #include "Browser.h"
 #include "CollectionPages.h"
+#include "MusicShelf.h"
 #include "PlaylistResume.h"
 #include "Subscriptions.h"
+#include "TouchScroll.h"
 #include "VideoFilters.h"
 #include "core/app.h"
 #include "core/community.h"
@@ -18,6 +20,7 @@
 #include <QAbstractListModel>
 #include <QActionGroup>
 #include <QApplication>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QBoxLayout>
 #include <QCache>
@@ -33,11 +36,14 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QResizeEvent>
 #include <QShortcut>
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTextDocument>
 #include <QTextLayout>
+#include <QToolButton>
 #include <QWindow>
 #include <utility>
 
@@ -81,7 +87,18 @@ QString playlistFolder(const MediaItem &item) {
     return {};
 }
 
-QString byline(const MediaItem &item) {
+bool hasCreator(const MediaItem &item) {
+    static const QRegularExpression identifier(R"(\A[A-Za-z0-9_-]{1,128}\z)");
+    if (item.authorId.isEmpty() || !identifier.match(item.authorId).hasMatch()
+        || item.extra.value("libraryPath").toBool()
+        || (item.instanceId.isEmpty() && restrictedPlaybackOrigin(item)))
+        return false;
+    if (item.kind == Kind::Album || item.kind == Kind::Playlist)
+        return !item.url.isLocalFile() && identifier.match(item.id).hasMatch();
+    return remoteVideo(item);
+}
+
+QString byline(const MediaItem &item, int &authorStart) {
     if (item.kind == Kind::Comment && item.id.isEmpty())
         return Catalog::tr("Open to reveal");
     QStringList fields;
@@ -92,9 +109,13 @@ QString byline(const MediaItem &item) {
     const auto folder = playlistFolder(item);
     if (!folder.isEmpty())
         fields.append(folder);
-    if (fields.isEmpty() || !item.isPlayable())
-        fields.prepend(kindLabel(item.kind));
-    return fields.join(QStringLiteral("  ·  "));
+    const auto separator = QStringLiteral("  ·  ");
+    if (fields.isEmpty() || !item.isPlayable()) {
+        const auto kind = kindLabel(item.kind);
+        fields.prepend(kind);
+        authorStart = kind.size() + separator.size();
+    }
+    return fields.join(separator);
 }
 
 QString duration(const MediaItem &item) {
@@ -108,6 +129,29 @@ QString duration(const MediaItem &item) {
         ? QString::number(seconds / 3600) + ":" + two(seconds / 60 % 60)
         : QString::number(seconds / 60);
     return minutes + ":" + two(seconds % 60);
+}
+
+QString videoStats(const MediaItem &entry, const QLocale &locale) {
+    auto views = entry.extra.value("viewCountText").toString();
+    const auto count = entry.extra.value("viewCount").toInteger(-1);
+    if (views.isEmpty() && count >= 0) {
+        const auto shortCount = [&](qint64 scale) {
+            return locale.toString(double(count) / scale, 'f', count < 10 * scale ? 1 : 0);
+        };
+        if (count >= 1000000000)
+            views = Catalog::tr("%1B views").arg(shortCount(1000000000));
+        else if (count >= 1000000)
+            views = Catalog::tr("%1M views").arg(shortCount(1000000));
+        else if (count >= 1000)
+            views = Catalog::tr("%1K views").arg(shortCount(1000));
+        else
+            views = count == 1 ? Catalog::tr("1 view") : Catalog::tr("%1 views").arg(locale.toString(count));
+    }
+    auto published = entry.extra.value("publishedText").toString();
+    const auto timestamp = entry.extra.value("published").toInteger();
+    if (published.isEmpty() && timestamp > 0)
+        published = locale.toString(QDateTime::fromSecsSinceEpoch(timestamp).date(), QLocale::ShortFormat);
+    return views.isEmpty() ? published : published.isEmpty() ? views : views + " · " + published;
 }
 
 enum class Order { Original, Title, Author, Duration };
@@ -190,11 +234,27 @@ public:
         store_.save("watchState", record);
     }
 
-    QString subtitle(const QModelIndex &index) const {
+    QString subtitle(const QModelIndex &index, int *authorStart = nullptr) const {
         const auto &entry = item(index);
-        const auto text = watched(entry) ? Catalog::tr("Watched · %1").arg(byline(entry)) : byline(entry);
+        int start = 0;
+        auto text = byline(entry, start);
+        if (watched(entry)) {
+            const auto format = Catalog::tr("Watched · %1");
+            start += format.indexOf("%1");
+            text = format.arg(text);
+        }
         const auto label = communityLabels_.value(sourceRow(index));
-        return label.isEmpty() || masked(index) ? text : label + " · " + text;
+        if (!label.isEmpty() && !masked(index)) {
+            const auto prefix = label + " · ";
+            text.prepend(prefix);
+            start += prefix.size();
+        }
+        if (authorStart) {
+            const bool link = route_ != "search-history" && entry.author != entry.title
+                && !entry.author.trimmed().isEmpty() && hasCreator(entry);
+            *authorStart = link ? start : -1;
+        }
+        return text;
     }
 
     bool hasLabels(const QModelIndex &index) const { return communityLabels_.contains(sourceRow(index)); }
@@ -206,6 +266,7 @@ public:
     void reveal(const QModelIndex &index) {
         const int row = sourceRow(index);
         entries_[row] = masked_.take(row);
+        orderDirty_ = order_ != Order::Original;
         watch_.insert(watchStates({entries_.at(row)}));
         emit dataChanged(index, index);
     }
@@ -216,7 +277,7 @@ public:
         const auto filter = filter_;
         const auto order = order_;
         replace(source_, route_, music_, showHidden);
-        if (!filter.isEmpty() || order != Order::Original)
+        if (!filter.isEmpty() || order != Order::Original || !creatorFilter_.isEmpty())
             arrange(filter, order);
         return true;
     }
@@ -279,6 +340,7 @@ public:
         watch_ = watchStates(entries_);
         filter_.clear();
         order_ = Order::Original;
+        orderDirty_ = false;
         rows_.resize(entries_.size());
         std::iota(rows_.begin(), rows_.end(), 0);
         endResetModel();
@@ -291,7 +353,7 @@ public:
         watch_.insert(watchStates(entries));
         if (entries.isEmpty())
             return;
-        if (!filter_.isEmpty() || order_ != Order::Original) {
+        if (!originalOrder()) {
             entries_.append(entries);
             arrange(filter_, order_);
             return;
@@ -304,21 +366,52 @@ public:
         endInsertRows();
     }
 
+    bool canFilterCreator(const QString &id) const {
+        if (id.isEmpty())
+            return false;
+        bool same = false;
+        bool other = false;
+        for (const auto &entry : entries_) {
+            if (entry.authorId == id)
+                same = true;
+            else
+                other = true;
+            if (same && other)
+                return true;
+        }
+        return false;
+    }
+
+    void filterCreator(const QString &id) {
+        if (creatorFilter_ == id)
+            return;
+        creatorFilter_ = id;
+        arrange(filter_, order_);
+    }
+
     void arrange(const QString &filter, Order order) {
         beginResetModel();
+        const bool refining = !orderDirty_ && order == order_ && filter.size() > filter_.size()
+            && filter.startsWith(filter_);
         filter_ = filter;
         order_ = order;
-        rows_.clear();
-        rows_.reserve(entries_.size());
-        for (int i = 0; i < entries_.size(); ++i) {
-            const auto &entry = entries_.at(i);
-            if (filter.isEmpty() || entry.title.contains(filter, Qt::CaseInsensitive)
-                || entry.author.contains(filter, Qt::CaseInsensitive)
-                || entry.album.contains(filter, Qt::CaseInsensitive)
-                || playlistFolder(entry).contains(filter, Qt::CaseInsensitive))
-                rows_.append(i);
+        orderDirty_ = false;
+        if (!refining) {
+            rows_.resize(entries_.size());
+            std::iota(rows_.begin(), rows_.end(), 0);
         }
-        if (order != Order::Original) {
+        if (!refining && !creatorFilter_.isEmpty())
+            rows_.removeIf([&](int row) { return entries_.at(row).authorId != creatorFilter_; });
+        if (!filter.isEmpty()) {
+            rows_.removeIf([&](int row) {
+                const auto &entry = entries_.at(row);
+                return !entry.title.contains(filter, Qt::CaseInsensitive)
+                    && !entry.author.contains(filter, Qt::CaseInsensitive)
+                    && !entry.album.contains(filter, Qt::CaseInsensitive)
+                    && !playlistFolder(entry).contains(filter, Qt::CaseInsensitive);
+            });
+        }
+        if (!refining && order != Order::Original) {
             std::stable_sort(rows_.begin(), rows_.end(), [&](int a, int b) {
                 const auto &left = entries_.at(a);
                 const auto &right = entries_.at(b);
@@ -333,7 +426,11 @@ public:
     }
 
     bool empty() const { return entries_.isEmpty(); }
-    bool originalOrder() const { return filter_.isEmpty() && order_ == Order::Original; }
+    bool sameSource(const Items &items) const {
+        return std::equal(source_.cbegin(), source_.cend(), items.cbegin(), items.cend(),
+                          [](const MediaItem &a, const MediaItem &b) { return a.toJson() == b.toJson(); });
+    }
+    bool originalOrder() const { return filter_.isEmpty() && creatorFilter_.isEmpty() && order_ == Order::Original; }
     Order order() const { return order_; }
 
     bool hasPlayable() const {
@@ -407,7 +504,9 @@ private:
     QList<int> occurrences_;
     QHash<QPair<QString, QString>, int> occurrenceCounts_;
     QString filter_;
+    QString creatorFilter_;
     Order order_ = Order::Original;
+    bool orderDirty_ = false;
 };
 
 class CatalogView final : public QListView {
@@ -421,11 +520,17 @@ public:
         resetImpressions();
     }
     void notePainted(const QModelIndex &index);
-    void updateLayout();
+    void updateLayout(int previousHeight = -1);
     const QPixmap *artwork(const QModelIndex &index);
     QRect logicalMenuRect(const QRect &rect) const;
     QRect menuRect(const QRect &rect) const {
         return QStyle::visualRect(layoutDirection(), rect, logicalMenuRect(rect));
+    }
+
+    bool visibleRow(const QModelIndex &index) const {
+        const auto rect = visualRect(index);
+        return related || musicShelf ? viewport()->visibleRegion().intersects(rect)
+                                     : viewport()->rect().intersects(rect);
     }
 
     WatchData watchData(const QModelIndex &index) {
@@ -433,7 +538,7 @@ public:
         if (savedPage || !watch_.lookup || !item.isPublic || !item.url.isEmpty() || !watchable(item)
             || item.extra.value("cachedAt").toInteger() > 0
             || restrictedPlaybackOrigin(item)
-            || !isVisible() || !viewport()->rect().intersects(visualRect(index)))
+            || !isVisible() || !visibleRow(index))
             return {};
         visibleVideos_.insert(index.row(), item.id);
         return watch_.view(item, false, showThumbnails);
@@ -441,17 +546,49 @@ public:
 
     bool savedPage = false;
     bool grid = true;
+    bool automaticLayout = true;
     int density = 0;
     bool music = false;
+    bool musicShelf = false;
+    void setShelfMode(bool enabled) {
+        if (musicShelf == enabled)
+            return;
+        musicShelf = enabled;
+        setWrapping(!enabled);
+        setHorizontalScrollMode(enabled ? ScrollPerPixel : ScrollPerItem);
+        setVerticalScrollBarPolicy(enabled ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+        if (!enabled) {
+            setMinimumHeight(0);
+            setMaximumHeight(QWIDGETSIZE_MAX);
+            horizontalScrollBar()->setValue(0);
+        }
+        updateLayout();
+    }
     bool showThumbnails = true;
-    bool cards() const { return grid && showThumbnails; }
+    bool related = false;
+    bool listControls = false;
+    bool compactRelated() const { return related && !listControls; }
+    qint64 rowsHeight() const {
+        const auto rows = (qint64(model_->rowCount()) + columns_ - 1) / columns_;
+        return rows * gridSize().height() + 2 * frameWidth();
+    }
+    bool cards() const { return !compactRelated() && grid && showThumbnails; }
+    bool stackedCards() const { return cards() && (!automaticLayout || music || columns_ > 1); }
     std::function<void(const QModelIndex &, const QPoint &)> menu;
     std::function<void(const QModelIndex &)> open;
+    std::function<void(const QModelIndex &)> channel;
+    void setAuthorRegion(int row, const QRegion &region) {
+        if (region.isEmpty())
+            authorRegions_.remove(row);
+        else
+            authorRegions_.insert(row, region);
+    }
 
 private:
     void resizeEvent(QResizeEvent *event) override {
+        const int previousHeight = event->oldSize().height();
         QListView::resizeEvent(event);
-        updateLayout();
+        updateLayout(previousHeight);
     }
 
     void hideEvent(QHideEvent *event) override {
@@ -475,6 +612,9 @@ private:
         if (index.isValid()) {
             switch (event->key()) {
             case Qt::Key_Space:
+                if (event->modifiers().testAnyFlags(Qt::ControlModifier | Qt::ShiftModifier))
+                    break;
+                [[fallthrough]];
             case Qt::Key_Return:
             case Qt::Key_Enter:
                 if (!event->isAutoRepeat())
@@ -490,12 +630,44 @@ private:
             }
         }
         QListView::keyPressEvent(event);
+        if (related && currentIndex().isValid() &&
+            (index != currentIndex() || event->key() == Qt::Key_Home || event->key() == Qt::Key_End))
+            revealOnWatchPage();
+    }
+
+    void revealOnWatchPage() {
+        for (auto *parent = parentWidget(); parent; parent = parent->parentWidget()) {
+            auto *page = qobject_cast<QScrollArea *>(parent);
+            if (!page || page->objectName() != "watchScroll")
+                continue;
+            const auto row = visualRect(currentIndex());
+            const int top = viewport()->mapTo(page->viewport(), row.topLeft()).y();
+            const int available = page->viewport()->height();
+            const int delta = top < 0 || row.height() > available ? top : qMax(0, top + row.height() - available);
+            auto *bar = page->verticalScrollBar();
+            bar->setValue(bar->value() + delta);
+            return;
+        }
     }
 
     void mousePressEvent(QMouseEvent *event) override {
         pressed_ = event->pos();
         selecting_ = event->modifiers().testAnyFlags(Qt::ControlModifier | Qt::ShiftModifier);
         QListView::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (event->buttons().testFlag(Qt::LeftButton)
+            && (pressed_ - event->pos()).manhattanLength() >= QApplication::startDragDistance())
+            selecting_ = true;
+        QListView::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override {
+        released_ = event->pos();
+        if ((pressed_ - released_).manhattanLength() >= QApplication::startDragDistance())
+            selecting_ = true;
+        QListView::mouseReleaseEvent(event);
     }
 
     void resetImpressions() {
@@ -513,6 +685,7 @@ private:
     QSet<int> reported_;
 
     void cancelRequests();
+    void cancelOffscreenRequests(const QRegion &visible);
     void requestImages();
     void scrollContentsBy(int dx, int dy) override;
 
@@ -521,8 +694,11 @@ private:
     WatchServices &watch_;
     QHash<int, QString> visibleVideos_;
     QSize artworkSize_;
+    int columns_ = 1;
     QSet<int> waiting_;
+    QHash<int, QRegion> authorRegions_;
     QPoint pressed_;
+    QPoint released_;
     bool selecting_ = false;
     QHash<quint64, int> pending_;
     QSet<int> unavailable_;
@@ -549,6 +725,7 @@ private:
 CatalogView::CatalogView(App &app, CatalogModel *model, QWidget *parent)
     : QListView(parent), app_(app), model_(model), watch_(WatchServices::forApp(app)) {
     setObjectName("catalogResults");
+    enableTouchScroll(this);
     setAccessibleName(Catalog::tr("Results"));
     setFrameShape(QFrame::NoFrame);
     setBackgroundRole(QPalette::Window);
@@ -569,9 +746,17 @@ CatalogView::CatalogView(App &app, CatalogModel *model, QWidget *parent)
     connect(this, &QListView::clicked, this, [this](const QModelIndex &index) {
         if (selecting_)
             return;
-        if (menuRect(visualRect(index)).contains(pressed_))
+        const auto rect = visualRect(index);
+        if (menuRect(rect).contains(pressed_)) {
             menu(index, viewport()->mapToGlobal(pressed_));
-        else
+            return;
+        }
+        const auto author = authorRegions_.value(index.row());
+        const bool pressedAuthor = author.contains(pressed_ - rect.topLeft());
+        const bool releasedAuthor = author.contains(released_ - rect.topLeft());
+        if (pressedAuthor && releasedAuthor)
+            channel(index);
+        else if (!pressedAuthor && !releasedAuthor)
             open(index);
     });
     connect(&watch_, &WatchServices::changed, this, [this](const QString &id) {
@@ -647,6 +832,7 @@ void CatalogView::notePainted(const QModelIndex &index) {
 }
 
 void CatalogView::cancelRequests() {
+    authorRegions_.clear();
     visibleVideos_.clear();
     waiting_.clear();
     const auto pending = std::exchange(pending_, {});
@@ -662,28 +848,36 @@ void CatalogView::resetArtwork() {
 
 void CatalogView::scrollContentsBy(int dx, int dy) {
     QListView::scrollContentsBy(dx, dy);
-    visibleVideos_.removeIf([this](const auto &entry) {
+    const auto offscreen = [this](const auto &entry) {
         return !viewport()->rect().intersects(visualRect(model_->index(entry.key())));
-    });
+    };
+    authorRegions_.removeIf(offscreen);
+    visibleVideos_.removeIf(offscreen);
     reported_.removeIf([this](int row) {
         return !viewport()->rect().intersects(visualRect(model_->index(row)));
     });
+    cancelOffscreenRequests(viewport()->rect());
+    requestImages();
+}
+
+void CatalogView::cancelOffscreenRequests(const QRegion &visible) {
     for (const auto id : pending_.keys()) {
-        if (!visualRect(model_->index(pending_.value(id))).intersects(viewport()->rect())) {
+        if (!visible.intersects(visualRect(model_->index(pending_.value(id))))) {
             pending_.remove(id);
             app_.cancel(id);
         }
     }
-    requestImages();
 }
 
 void CatalogView::requestImages() {
     constexpr int maxConcurrentCovers = 8;
+    if ((related || musicShelf) && pending_.size() == maxConcurrentCovers && !waiting_.isEmpty())
+        cancelOffscreenRequests(viewport()->visibleRegion());
     while (pending_.size() < maxConcurrentCovers && !waiting_.isEmpty()) {
         const int row = *waiting_.cbegin();
         waiting_.remove(row);
         const auto index = model_->index(row);
-        if (visualRect(index).intersects(viewport()->rect()))
+        if (visibleRow(index))
             pending_.insert(app_.image(model_->item(index), artworkSize_), row);
     }
 }
@@ -715,46 +909,88 @@ const QPixmap *CatalogView::artwork(const QModelIndex &index) {
     return nullptr;
 }
 
-void CatalogView::updateLayout() {
+static int relatedCoverWidth(int width, int em) {
+    return qMin(256, std::clamp(width - 10 * em, width / 3, width * 54 / 100));
+}
+
+void CatalogView::updateLayout(int previousHeight) {
     const int em = fontMetrics().height();
     const int width = qMax(1, viewport()->width());
+    if (musicShelf) {
+        const int columns = qMax(1, qRound(double(width) / (em * (15 + density * 2))));
+        const int cell = qMax(120, (width - 1) / columns);
+        const int height = (cell - 24) * 9 / 16 + 3 * em + 38;
+        artworkSize_ = QSize(480, 270);
+        if (gridSize() != QSize(cell, height))
+            setGridSize({cell, height});
+        if (minimumHeight() != height)
+            setFixedHeight(height);
+        return;
+    }
     const int minCard = em * ((music ? 11 : 15) + density * 3);
     const int columns = cards() ? qMax(1, width / minCard) : 1;
+    const int previousColumns = std::exchange(columns_, columns);
     // QListView wraps a grid cell when its right edge reaches the viewport boundary.
     const int cellWidth = qMax(1, viewport()->rect().right() / columns);
     const int cover = qMax(1, cellWidth - 24);
     const int imageHeight = music ? cover : cover * 9 / 16;
     const int normalRow = showThumbnails ? qMax(80, 3 * em + 24) : 2 * em + 32;
     const int rowHeight = qMax(2 * em + 16, normalRow + density * em);
-    const int cellHeight = cards() ? imageHeight + 3 * em + 42 : rowHeight;
-    const int visibleRows = viewport()->height() / cellHeight + 2;
+    int cellHeight = stackedCards() ? imageHeight + 3 * em + 38
+        : cards() ? qMax(rowHeight, 3 * em + 24) : rowHeight;
+    if (compactRelated()) {
+        const int thumbnail = showThumbnails ? relatedCoverWidth(cellWidth, em) * 9 / 16 : 0;
+        cellHeight = qMax(thumbnail, 5 * em + 3) + 8;
+    }
+    const int visibleHeight = related ? qMin(window()->height(), viewport()->height()) : viewport()->height();
+    const int visibleRows = visibleHeight / cellHeight + 2;
     const int bytesPerCover = artworkBudgetBytes / (columns * visibleRows);
     const QSize maximum = music ? QSize(320, 320) : QSize(480, 270);
     const double scale = std::min(1.0, std::sqrt(double(bytesPerCover) / (maximum.width() * maximum.height() * 4)));
     artworkSize_ = QSize(qMax(1, int(maximum.width() * scale)), qMax(1, int(maximum.height() * scale)));
     const QSize size(cellWidth, cellHeight);
+    const int oldCellHeight = gridSize().height();
+    const bool reflow = columns != previousColumns || cellHeight != oldCellHeight;
+    const bool shrinking = previousHeight > viewport()->height();
+    const auto index = currentIndex();
+    QModelIndex anchor;
+    const int offset = verticalScrollBar()->value();
+    if ((reflow || shrinking) && oldCellHeight > 0 && isVisible() && index.isValid()
+        && (offset > 0 || index.row() > 0)) {
+        const int oldHeight = previousHeight > 0 ? previousHeight : viewport()->height();
+        const int firstRow = offset / oldCellHeight;
+        const int lastRow = (offset + oldHeight - 1) / oldCellHeight;
+        const int currentRow = index.row() / previousColumns;
+        if (firstRow <= currentRow && currentRow <= lastRow)
+            anchor = index;
+        else if (reflow && offset > 0)
+            anchor = model_->index(firstRow * previousColumns);
+    }
     if (gridSize() != size)
         setGridSize(size);
+    if (anchor.isValid())
+        scrollTo(anchor, anchor == index ? EnsureVisible : PositionAtTop);
 }
 
 QRect CatalogView::logicalMenuRect(const QRect &rect) const {
     const int size = qMax(32, fontMetrics().height() * 2);
-    return QRect(rect.right() - size - 7,
-                 cards() ? rect.bottom() - 3 * fontMetrics().height() - 19
-                      : rect.center().y() - size / 2,
-                 size, size);
+    if (compactRelated())
+        return QRect(rect.right() - size + 1, rect.top() + 1, size, size);
+    const int top = stackedCards() ? rect.bottom() - 3 * fontMetrics().height() - 15
+                                   : rect.center().y() - size / 2;
+    return QRect(rect.right() - size - 7, top, size, size);
 }
 
 namespace {
 
 void paintCover(QPainter &painter, const QRect &area, const QPixmap *cover, const QImage &alternate,
                 const MediaItem &item,
-                const QStyleOptionViewItem &option, bool hovered, bool grid) {
+                const QStyleOptionViewItem &option, bool hovered, bool showTime) {
     const auto &palette = option.palette;
     painter.save();
     const auto accent = palette.color(QPalette::Highlight);
     QPainterPath shape;
-    shape.addRoundedRect(area, 8, 8);
+    shape.addRoundedRect(area, 10, 10);
     painter.setClipPath(shape, Qt::IntersectClip);
     if (cover || !alternate.isNull()) {
         const auto size = cover ? cover->size() : alternate.size();
@@ -791,7 +1027,7 @@ void paintCover(QPainter &painter, const QRect &area, const QPixmap *cover, cons
     }
     painter.restore();
     const QString time = duration(item);
-    if (!grid || time.isEmpty())
+    if (!showTime || time.isEmpty())
         return;
     painter.save();
     QFont font = painter.font();
@@ -799,11 +1035,15 @@ void paintCover(QPainter &painter, const QRect &area, const QPixmap *cover, cons
     painter.setFont(font);
     const QFontMetrics metrics(font);
     QRect badge(0, 0, metrics.horizontalAdvance(time) + 12, metrics.height() + 4);
-    badge.moveBottomRight(area.bottomRight() - QPoint(6, 6));
+    if (badge.width() + 8 > area.width() || badge.height() + 8 > area.height()) {
+        painter.restore();
+        return;
+    }
+    badge.moveBottomRight(area.bottomRight() - QPoint(4, 4));
     badge = QStyle::visualRect(option.direction, area, badge);
     painter.setBrush(item.live ? QColor(182, 22, 47) : QColor(0, 0, 0, 202));
     painter.setPen(Qt::NoPen);
-    painter.drawRoundedRect(badge, 4, 4);
+    painter.drawRoundedRect(badge, 7, 7);
     painter.setPen(Qt::white);
     painter.drawText(badge, Qt::AlignCenter, time);
     painter.restore();
@@ -821,33 +1061,39 @@ void CatalogDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     const bool focused = option.state.testFlag(QStyle::State_HasFocus);
     const bool selected = option.state.testFlag(QStyle::State_Selected) && view_->hasFocus();
     const bool grid = view_->cards();
-    const QRect card = option.rect.adjusted(4, 4, -4, -4);
+    const bool stacked = view_->stackedCards();
+    const bool related = view_->compactRelated();
+    const QRect card = related ? option.rect : option.rect.adjusted(4, 4, -4, -4);
     const auto visual = [&option](const QRect &rect) {
         return QStyle::visualRect(option.direction, option.rect, rect);
     };
     const auto alignment = QStyle::visualAlignment(option.direction, Qt::AlignLeading);
     const QRect menu = view_->logicalMenuRect(option.rect);
     const int em = option.fontMetrics.height();
-    const int coverWidth = grid ? card.width() - 16
+    const int coverWidth = related ? relatedCoverWidth(card.width(), em) : stacked ? card.width() - 16
         : qMin((card.height() - 16) * (view_->music ? 1 : 16) / (view_->music ? 1 : 9), card.width() / 3);
-    const int coverHeight = grid ? (view_->music ? coverWidth : coverWidth * 9 / 16) : card.height() - 16;
-    const QRect image(card.left() + 8, card.top() + 8, coverWidth, coverHeight);
+    const int coverHeight = view_->music && !view_->musicShelf ? coverWidth : coverWidth * 9 / 16;
+    const int coverTop = related ? 4 : stacked ? 8 : (card.height() - coverHeight) / 2;
+    const QRect image(card.left() + (related ? 0 : 8), card.top() + coverTop, coverWidth, coverHeight);
     painter->save();
     painter->setClipRect(card, Qt::IntersectClip);
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setPen(focused || selected ? QPen(palette.highlight(), focused ? 2 : 1) : QPen(Qt::NoPen));
-    painter->setBrush(hovered || focused || selected ? palette.button() : palette.alternateBase());
-    painter->drawRoundedRect(card.adjusted(1, 1, -1, -1), 12, 12);
+    painter->setBrush(hovered || focused || selected ? palette.button()
+                                                    : view_->musicShelf ? palette.window() : palette.alternateBase());
+    if (!related || hovered || focused || selected)
+        painter->drawRoundedRect(card.adjusted(1, 1, -1, -1), 16, 16);
+    const int x = stacked || !view_->showThumbnails ? image.left() + 4 : image.right() + 10;
+    const int y = related ? image.top() : stacked ? image.bottom() + 10 : card.center().y() - em;
+    int right = menu.left() - 4;
+    const bool separateTime = !grid && !related && right - x > 12 * em;
     if (view_->showThumbnails) {
         const auto *cover = watch.thumbnail.isNull() ? view_->artwork(index) : nullptr;
-        paintCover(*painter, visual(image), cover, watch.thumbnail, entry, option, hovered, grid);
+        paintCover(*painter, visual(image), cover, watch.thumbnail, entry, option, hovered,
+                   related || stacked || (!separateTime && !hovered));
     }
-
-    const int x = grid || !view_->showThumbnails ? image.left() + 4 : image.right() + 14;
-    const int y = grid ? image.bottom() + 10 : card.center().y() - em;
-    int right = menu.left() - 4;
     painter->setPen(palette.color(QPalette::PlaceholderText));
-    if (!grid && !duration(entry).isEmpty() && right - x > 12 * em) {
+    if (separateTime && !duration(entry).isEmpty()) {
         const auto time = duration(entry);
         const int width = option.fontMetrics.horizontalAdvance(time);
         painter->drawText(visual(QRect(right - width, y, width, em * 2)), Qt::AlignCenter, time);
@@ -859,27 +1105,82 @@ void CatalogDelegate::paint(QPainter *painter, const QStyleOptionViewItem &optio
     painter->setPen(palette.color(QPalette::Text));
     QString title = (watch.title.isEmpty() ? name(entry) : watch.title).simplified();
     const QFontMetrics titleMetrics(titleFont);
-    const int width = qMax(0, right - x);
-    auto lineRect = visual(QRect(x, y, width, em));
-    if (grid && width > 0 && titleMetrics.horizontalAdvance(title) > width) {
+    int width = qMax(0, right - x);
+    const bool wrap = (grid || related) && width > 0 && titleMetrics.horizontalAdvance(title) > width;
+    const int titleTop = wrap && !stacked && !related ? y - em / 2 : y;
+    auto lineRect = visual(QRect(x, titleTop, width, em));
+    if (wrap) {
         QTextLayout layout(title, titleFont);
         QTextOption textOption;
         textOption.setAlignment(alignment);
         textOption.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
         layout.setTextOption(textOption);
         layout.beginLayout();
-        auto line = layout.createLine();
-        line.setLineWidth(width);
+        int consumed = 0;
+        const int maxLines = related ? 3 : 2;
+        for (int i = 1; i < maxLines; ++i) {
+            auto line = layout.createLine();
+            if (!line.isValid())
+                break;
+            line.setLineWidth(width);
+            if (consumed + line.textLength() >= title.size())
+                break;
+            consumed += line.textLength();
+            line.draw(painter, lineRect.topLeft());
+            lineRect.translate(0, em);
+        }
         layout.endLayout();
-        line.draw(painter, lineRect.topLeft());
-        title = title.mid(line.textLength());
-        lineRect.translate(0, em);
+        title = title.mid(consumed);
     }
     painter->drawText(lineRect, alignment | Qt::AlignVCenter, titleMetrics.elidedText(title, Qt::ElideRight, width));
     painter->setFont(option.font);
     painter->setPen(palette.color(QPalette::PlaceholderText));
-    painter->drawText(lineRect.translated(0, em + 3), alignment | Qt::AlignVCenter,
-                      option.fontMetrics.elidedText(model_->subtitle(index), Qt::ElideRight, width));
+    const int subtitleTop = lineRect.top() + em + 3;
+    if (related && subtitleTop > menu.bottom())
+        width = qMax(0, card.right() - x - 4);
+    const auto subtitleRect = visual(QRect(x, subtitleTop, width, em));
+    int start;
+    const auto subtitle = model_->subtitle(index, &start);
+    const auto text = option.fontMetrics.elidedText(subtitle, Qt::ElideRight, width);
+    QRegion author;
+    if (start >= 0 && start < text.size() && text.at(start) == entry.author.front()) {
+        int length = 0;
+        while (length < entry.author.size() && start + length < text.size()
+               && text.at(start + length) == entry.author.at(length))
+            ++length;
+        QTextLayout layout(text, option.font);
+        layout.setCacheEnabled(true);
+        QTextOption textOption;
+        textOption.setAlignment(alignment);
+        textOption.setWrapMode(QTextOption::NoWrap);
+        layout.setTextOption(textOption);
+        QTextCharFormat link;
+        link.setForeground(palette.link());
+        layout.setFormats({{start, length, link}});
+        layout.beginLayout();
+        auto line = layout.createLine();
+        line.setLineWidth(width);
+        layout.endLayout();
+        const QPointF origin(subtitleRect.x(), subtitleRect.y() + (em - line.height()) / 2);
+        layout.draw(painter, origin);
+        for (const auto &run : line.glyphRuns(start, length))
+            author += run.boundingRect().translated(origin).toAlignedRect().intersected(subtitleRect);
+    } else {
+        painter->drawText(subtitleRect, alignment | Qt::AlignVCenter, text);
+    }
+    if (related) {
+        auto stats = videoStats(entry, option.locale);
+        if (!view_->showThumbnails && !duration(entry).isEmpty())
+            stats = stats.isEmpty() ? duration(entry) : duration(entry) + " · " + stats;
+        const auto statsRect = visual(QRect(x, subtitleTop + em, qMax(0, card.right() - x - 4), em));
+        auto statsFont = option.font;
+        if (statsFont.pointSizeF() > 0)
+            statsFont.setPointSizeF(statsFont.pointSizeF() * 0.9);
+        painter->setFont(statsFont);
+        painter->drawText(statsRect, alignment | Qt::AlignVCenter,
+                          painter->fontMetrics().elidedText(stats, Qt::ElideRight, statsRect.width()));
+    }
+    view_->setAuthorRegion(index.row(), author.translated(-option.rect.topLeft()));
     painter->setPen(Qt::NoPen);
     painter->setBrush(palette.placeholderText());
     const auto menuCenter = visual(menu).center();
@@ -972,7 +1273,7 @@ public:
         sort = new QPushButton(tr("Sort"), tools);
         mode = new QPushButton(tools);
         mode->setAccessibleName(tr("Change layout"));
-        auto *actions = new QHBoxLayout;
+        actions = new QHBoxLayout;
         actions->setSpacing(toolbar->spacing());
         for (auto *button : {play, shuffle, sort, mode})
             actions->addWidget(button);
@@ -1029,21 +1330,29 @@ public:
         const auto margins = tools->parentWidget()->layout()->contentsMargins();
         const int available = width - margins.left() - margins.right();
         const int gap = toolbar->spacing();
-        int actions = sort->sizeHint().width();
+        int actionWidth = sort->sizeHint().width();
         for (const auto *button : {play, mode})
             if (!button->isHidden())
-                actions += gap + button->sizeHint().width();
-        const int withShuffle = actions + gap + shuffle->sizeHint().width();
+                actionWidth += gap + button->sizeHint().width();
+        const int withShuffle = actionWidth + gap + shuffle->sizeHint().width();
         const bool showShuffle = !play->isHidden() && width >= compactWidth && withShuffle <= available;
         shuffle->setVisible(showShuffle);
-        const int required = filter->minimumWidth() + gap + (showShuffle ? withShuffle : actions);
+        actions->setDirection(actionWidth > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        const int required = filter->minimumWidth() + gap + (showShuffle ? withShuffle : actionWidth);
         toolbar->setDirection(required > available ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     }
 
+    QWidget *relatedBar = nullptr;
+    int relatedHeight = 0;
+    bool measuringRelated = false;
+    QString creatorId;
+    QLabel *relatedTitle = nullptr;
+    QPushButton *all = nullptr, *creator = nullptr;
+    QAction *listControls = nullptr, *playRelated = nullptr, *shuffleRelated = nullptr;
     bool rememberPlaylist = false;
     QString playlistId;
     QString playlistTitle;
-    QBoxLayout *toolbar;
+    QBoxLayout *toolbar, *actions;
     Heading *title, *subtitle, *error;
     QWidget *tools, *empty, *mark, *presets;
     QLineEdit *filter;
@@ -1087,17 +1396,23 @@ Catalog::Catalog(App &app, QWidget *parent)
         }
         emit activated(playbackItem(index));
     };
+    view_->channel = [this](const QModelIndex &index) {
+        const auto item = model_->item(index);
+        emit actionRequested("channel", item);
+    };
     view_->menu = [this](const QModelIndex &index, const QPoint &position) { showActions(index, position); };
     auto refreshThumbnails = [this] {
         const bool show = app_.store().setting("showThumbnails", true).toBool();
         if (show == view_->showThumbnails)
             return;
         view_->showThumbnails = show;
+        updateMusicShelves();
         controls_->mode->setVisible(show);
         controls_->fitToolbar(width());
         view_->resetArtwork();
         view_->updateLayout();
         view_->viewport()->update();
+        updateRelatedHeight();
     };
     connect(&app_.store(), &Store::settingChanged, this, [refreshThumbnails](const QString &key) {
         if (key == "showThumbnails")
@@ -1131,7 +1446,9 @@ Catalog::Catalog(App &app, QWidget *parent)
     connect(ui->filter, &QLineEdit::returnPressed, this, &Catalog::focusResults);
     auto *find = new QShortcut(QKeySequence::Find, this);
     find->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(find, &QShortcut::activated, this, [ui] {
+    connect(find, &QShortcut::activated, this, [this, ui] {
+        if (view_->related)
+            ui->listControls->setChecked(true);
         if (ui->filter->isVisible()) {
             ui->filter->setFocus(Qt::ShortcutFocusReason);
             ui->filter->selectAll();
@@ -1160,11 +1477,14 @@ Catalog::Catalog(App &app, QWidget *parent)
         }
     });
     connect(ui->mode, &QPushButton::clicked, this, [this] {
+        view_->automaticLayout = false;
         view_->grid = !view_->grid;
+        updateMusicShelves();
         controls_->mode->setText(view_->grid ? tr("List") : tr("Grid"));
         controls_->fitToolbar(width());
         view_->updateLayout();
-        view_->scrollTo(view_->currentIndex());
+        view_->viewport()->update();
+        updateRelatedHeight();
     });
     auto *orderMenu = new QMenu(ui->sort);
     ui->sort->setMenu(orderMenu);
@@ -1185,6 +1505,97 @@ Catalog::Catalog(App &app, QWidget *parent)
 
 Catalog::~Catalog() = default;
 
+int Catalog::relatedHeight() const {
+    if (!view_->related)
+        return 0;
+    if (view_->isHidden())
+        return layout()->minimumSize().height();
+    const auto *list = layout()->itemAt(layout()->indexOf(view_));
+    const int controls = layout()->sizeHint().height() - list->sizeHint().height();
+    return int(qMin<qint64>(QWIDGETSIZE_MAX, controls + view_->rowsHeight()));
+}
+
+void Catalog::updateRelatedHeight() {
+    if (controls_->measuringRelated || (!view_->related && !controls_->relatedHeight))
+        return;
+    controls_->measuringRelated = true;
+    QMetaObject::invokeMethod(this, [this] {
+        controls_->measuringRelated = false;
+        const int height = relatedHeight();
+        if (std::exchange(controls_->relatedHeight, height) != height)
+            emit relatedHeightChanged();
+    }, Qt::QueuedConnection);
+}
+
+void Catalog::setRelatedMode(bool enabled, const MediaItem &current) {
+    auto *ui = controls_;
+    const auto creator = enabled && hasCreator(current) ? current.authorId : QString{};
+    if (view_->related == enabled && ui->creatorId == creator)
+        return;
+    if (!ui->relatedBar) {
+        ui->relatedBar = new QWidget(this);
+        auto *bar = new QHBoxLayout(ui->relatedBar);
+        bar->setContentsMargins(0, 0, 0, 0);
+        bar->setSpacing(6);
+        ui->relatedTitle = new QLabel(tr("Related videos"), ui->relatedBar);
+        bar->addWidget(ui->relatedTitle);
+        ui->all = new QPushButton(tr("All"), ui->relatedBar);
+        ui->all->setObjectName("relatedAll");
+        ui->creator = new QPushButton(tr("From creator"), ui->relatedBar);
+        ui->creator->setObjectName("relatedCreator");
+        for (auto *chip : {ui->all, ui->creator}) {
+            chip->setCheckable(true);
+            chip->setAutoExclusive(true);
+            bar->addWidget(chip);
+            connect(chip, &QPushButton::clicked, this, [this, ui, chip] {
+                model_->filterCreator(chip == ui->creator ? ui->creatorId : QString{});
+                updateResults();
+                view_->scrollToTop();
+            });
+        }
+        bar->addStretch();
+        auto *options = new QToolButton(ui->relatedBar);
+        options->setObjectName("relatedOptions");
+        options->setText("⋮");
+        options->setMinimumSize(32, 32);
+        options->setAccessibleName(tr("Related video options"));
+        options->setToolTip(options->accessibleName());
+        options->setPopupMode(QToolButton::InstantPopup);
+        options->setStyleSheet("QToolButton { padding: 4px 10px; border-radius: 10px; }"
+                               "QToolButton:hover, QToolButton:focus { background: palette(button); }"
+                               "QToolButton::menu-indicator { image: none; }");
+        auto *menu = new QMenu(options);
+        connect(model_, &QAbstractItemModel::modelAboutToBeReset, menu, &QMenu::close);
+        connect(&app_.store(), &Store::profileAboutToChange, menu, &QMenu::close);
+        ui->playRelated = menu->addAction(ui->play->text(), this, [this] { playAll(false); });
+        ui->playRelated->setObjectName("playRelated");
+        ui->shuffleRelated = menu->addAction(ui->shuffle->text(), this, [this] { playAll(true); });
+        ui->sort->menu()->setTitle(ui->sort->text());
+        menu->addMenu(ui->sort->menu());
+        ui->listControls = menu->addAction(tr("Show list controls"));
+        ui->listControls->setCheckable(true);
+        connect(ui->listControls, &QAction::toggled, this, [this, ui](bool show) {
+            view_->listControls = show;
+            if (!show)
+                ui->filter->clear();
+            view_->updateLayout();
+            updateResults();
+        });
+        options->setMenu(menu);
+        bar->addWidget(options);
+        static_cast<QVBoxLayout *>(layout())->insertWidget(1, ui->relatedBar);
+    }
+    view_->related = enabled;
+    ui->relatedHeight = 0;
+    ui->creatorId = creator;
+    ui->listControls->setChecked(false);
+    ui->all->setChecked(true);
+    model_->filterCreator({});
+    layout()->setContentsMargins(enabled ? QMargins() : QMargins(12, 8, 12, 8));
+    view_->updateLayout();
+    updateResults();
+}
+
 QSet<QString> Catalog::watchedIds(const Items &items) const {
     return model_->watchedIds(items);
 }
@@ -1195,11 +1606,14 @@ void Catalog::applyLayout() {
     view_->density = density == "compact" ? -1 : density == "large" ? 1 : 0;
     const bool list = route_ == "history" || route_ == "later" || route_ == "search-history"
         || route_ == "favorites" || route_ == "playlist" || route_ == "account-playlist" || route_.startsWith("playlist:");
+    view_->automaticLayout = layout == "auto";
     view_->grid = layout == "grid" || (layout != "list" && !list);
+    updateMusicShelves();
     controls_->mode->setText(view_->grid ? tr("List") : tr("Grid"));
     controls_->fitToolbar(width());
     view_->updateLayout();
     view_->viewport()->update();
+    updateRelatedHeight();
 }
 
 void Catalog::setRoute(const QString &id, const MediaItem &listing) {
@@ -1311,6 +1725,7 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
                 if (!position || !model_->originalOrder() || key != controls_->playlistId || profile != app_.store().profileId())
                     return;
                 Items items;
+                items.reserve(model_->rowCount());
                 int current = -1;
                 for (int row = 0; row < model_->rowCount(); ++row) {
                     const auto index = model_->index(row);
@@ -1371,6 +1786,78 @@ void Catalog::setRoute(const QString &id, const MediaItem &listing) {
     if (!menu->isEmpty())
         menu->addSeparator();
     command(tr("Refresh"), "refresh");
+}
+
+void Catalog::setMusicShelves(const Items &listenAgain, const Items &forgotten, bool enabled) {
+    if (!enabled && !musicHome_)
+        return;
+    musicHome_ = enabled;
+    auto makeRow = [this](const QString &name) {
+        auto *model = new CatalogModel(app_, this);
+        auto *view = new CatalogView(app_, model, this);
+        view->setObjectName(name);
+        view->setSelectionMode(QAbstractItemView::SingleSelection);
+        view->music = true;
+        view->setShelfMode(true);
+        connect(&CommunityServices::forApp(app_), &CommunityServices::changed, view, [model, view] {
+            if (model->reloadFilters(false))
+                view->resetArtwork();
+        });
+        view->open = [this, model](const QModelIndex &index) {
+            const auto item = model->item(index);
+            emit activated(item);
+        };
+        view->channel = [this, model](const QModelIndex &index) {
+            const auto item = model->item(index);
+            emit actionRequested("channel", item);
+        };
+        view->menu = [this, view, model](const QModelIndex &index, const QPoint &point) {
+            auto *menu = new QMenu(view);
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            connect(model, &QAbstractItemModel::modelAboutToBeReset, menu, &QMenu::close);
+            connect(&app_.store(), &Store::profileAboutToChange, menu, &QMenu::close);
+            const auto item = model->item(index);
+            auto add = [this, item, menu](const QString &label, const QString &action) {
+                menu->addAction(label, this, [this, item, action] { emit actionRequested(action, item); });
+            };
+            add(tr("Play now"), "play");
+            add(tr("Play next"), "play-next");
+            add(tr("Add to queue"), "queue");
+            add(tr("Add to local playlist"), "playlist");
+            if (hasCreator(item))
+                add(tr("View channel"), "channel");
+            menu->popup(point);
+        };
+        return view;
+    };
+    if (!shelves_) {
+        listenAgain_ = makeRow("musicListenAgain");
+        forgotten_ = makeRow("musicForgotten");
+        shelves_ = new MusicShelf(listenAgain_, forgotten_, view_, controls_->tools, controls_->empty, this);
+    }
+    const auto fill = [](CatalogView *view, const Items &items) {
+        auto *model = static_cast<CatalogModel *>(view->model());
+        if (model->sameSource(items))
+            return;
+        view->resetArtwork();
+        model->replace(items, "music", true);
+        view->horizontalScrollBar()->setValue(0);
+    };
+    fill(listenAgain_, listenAgain);
+    fill(forgotten_, forgotten);
+    updateMusicShelves();
+}
+
+void Catalog::updateMusicShelves() {
+    if (!shelves_)
+        return;
+    const bool enabled = musicHome_ && route_ == "music" && view_->cards();
+    view_->setShelfMode(enabled);
+    for (auto *row : {listenAgain_, forgotten_}) {
+        row->density = view_->density;
+        row->updateLayout();
+    }
+    shelves_->present(enabled);
 }
 
 void Catalog::setCollection(const QString &title, const QString &bucket) {
@@ -1482,6 +1969,11 @@ void Catalog::setPage(const QString &title, const QString &subtitle, const Items
     ui->mark->hide();
     ui->presets->hide();
     ui->sort->menu()->actions().first()->setChecked(true);
+    if (view_->related) {
+        ui->all->setChecked(true);
+        model_->filterCreator({});
+        ui->listControls->setChecked(false);
+    }
     const QSignalBlocker blocker(ui->filter);
     ui->filter->clear();
     view_->resetArtwork();
@@ -1536,16 +2028,33 @@ void Catalog::setMoreError(const QString &error) {
 }
 
 void Catalog::updateResults() {
+    updateRelatedHeight();
     const auto hidden = model_->hiddenCount();
     controls_->community->setVisible(hidden > 0);
     if (hidden > 0) {
         const auto label = model_->showingHidden() ? tr("Hide these results") : tr("Show hidden results");
         controls_->community->setText(tr("%1 (%2)").arg(label, locale().toString(hidden)));
     }
+    if (controls_->relatedBar) {
+        auto *ui = controls_;
+        ui->relatedBar->setVisible(view_->related && !model_->empty());
+        const bool split = view_->related && model_->canFilterCreator(ui->creatorId);
+        ui->relatedTitle->setVisible(!split);
+        ui->all->setVisible(split);
+        ui->creator->setVisible(split);
+        if (!split) {
+            ui->all->setChecked(true);
+            model_->filterCreator({});
+        }
+    }
     const bool empty = !model_->rowCount();
     const bool playable = route_ != "search-history" && model_->hasPlayable();
     view_->setVisible(!empty);
-    controls_->tools->setVisible(!model_->empty());
+    controls_->tools->setVisible(!model_->empty() && !view_->compactRelated());
+    if (view_->related) {
+        controls_->playRelated->setEnabled(playable);
+        controls_->shuffleRelated->setEnabled(playable);
+    }
     controls_->play->setVisible(playable);
     controls_->fitToolbar(width());
     controls_->empty->setVisible(empty);
@@ -1584,6 +2093,7 @@ void Catalog::resizeEvent(QResizeEvent *event) {
     auto *ui = controls_;
     ui->mark->setVisible(!ui->accounts->isHidden() && ui->retry->isHidden() && height() >= 320);
     ui->fitToolbar(width());
+    updateRelatedHeight();
 }
 
 void Catalog::downloadAll() {
@@ -1616,13 +2126,13 @@ MediaItem Catalog::playbackItem(const QModelIndex &index) const {
         return item;
     item = withoutPlaybackContext(std::move(item));
     if (controls_->rememberPlaylist && !controls_->playlistId.isEmpty() && item.kind != Kind::Episode && !item.live
-        && !item.extra.value("mix").toBool() && !restrictedPlaybackOrigin(item)) {
+        && !item.extra.value(QLatin1String("mix")).toBool() && !restrictedPlaybackOrigin(item)) {
         const int occurrence = model_->playlistOccurrence(index);
         if (occurrence < 0)
             return item;
-        item.extra["playlistId"] = controls_->playlistId;
-        item.extra["playlistTitle"] = controls_->playlistTitle;
-        item.extra["playlistOccurrence"] = occurrence;
+        item.extra.insert(QLatin1String("playlistId"), controls_->playlistId);
+        item.extra.insert(QLatin1String("playlistTitle"), controls_->playlistTitle);
+        item.extra.insert(QLatin1String("playlistOccurrence"), occurrence);
     }
     return item;
 }
@@ -1633,6 +2143,7 @@ void Catalog::playAll(bool shuffle) {
         return;
     }
     Items playable;
+    playable.reserve(model_->rowCount());
     for (int row = 0; row < model_->rowCount(); ++row) {
         const auto index = model_->index(row);
         if (model_->item(index).isPlayable())
@@ -1733,10 +2244,10 @@ void Catalog::showActions(const QModelIndex &index, const QPoint &position) {
         add(tr("Add to local playlist"), "playlist");
         if (!local)
             add(tr("Download"), "download");
-        if (!item.authorId.isEmpty())
-            add(tr("View channel"), "channel");
     }
     if (!query && !local) {
+        if (hasCreator(item))
+            add(tr("View channel"), "channel");
         const auto accounts = app_.store().instances();
         if (!accounts.isEmpty() && accountOriginAllowed(item, accounts.first().id)
             && AccountActions::forApp(app_).capture(accounts.first().id)) {

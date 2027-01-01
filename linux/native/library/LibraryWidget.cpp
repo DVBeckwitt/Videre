@@ -221,7 +221,6 @@ public:
         if (mode == category) return;
         beginResetModel();
         category = mode;
-        searchCache.clear();
         groupKey.clear();
         buildGroups();
         filterRows();
@@ -247,18 +246,25 @@ public:
         if (key == groupKey) return;
         beginResetModel();
         groupKey = key;
-        searchCache.clear();
         filterRows();
         endResetModel();
     }
 
     void setQuery(const QString &text) {
-        const auto next = searchKey(text.simplified()).split(' ', Qt::SkipEmptyParts);
+        const auto query = searchKey(text.simplified());
+        const auto next = query.split(' ', Qt::SkipEmptyParts);
         if (next == terms) return;
+        const bool narrowing = !terms.isEmpty() && query.startsWith(terms.join(' '));
         beginResetModel();
         terms = next;
-        if (terms.isEmpty()) searchCache.clear();
-        filterRows();
+        if (narrowing) {
+            order.removeIf([this](int index) { return !matches(index); });
+            total = 0;
+            for (int index : std::as_const(order)) total += songs.at(index).durationMs;
+        } else {
+            if (terms.isEmpty()) searchCache.clear();
+            filterRows();
+        }
         endResetModel();
     }
 
@@ -267,7 +273,6 @@ public:
         folder = root;
         entries = members;
         ordered = playlist;
-        searchCache.clear();
         refresh(true);
     }
 
@@ -445,13 +450,16 @@ public:
             QModelIndex current;
             for (auto &seen : occurrences) seen = 0;
             int start = -1;
-            for (int row = 0; row < model->rowCount(); ++row) {
+            int row = 0;
+            auto remaining = saved.size();
+            for (; row < model->rowCount() && remaining > 0; ++row) {
                 const auto &song = model->at(row);
                 auto entry = occurrences.find(identity(song));
                 if (entry != occurrences.end()) {
                     const auto match = saved.constFind({entry.key(), entry.value()++});
                     if (match != saved.cend() && match->revision == song.revision &&
                         match->cueRevision == song.cueRevision) {
+                        --remaining;
                         if (start < 0) start = row;
                         if (!current.isValid() || match->current) current = model->index(row, Title);
                         continue;
@@ -460,8 +468,7 @@ public:
                 if (start >= 0) restored.select(model->index(start, Title), model->index(row - 1, ColumnCount - 1));
                 start = -1;
             }
-            if (start >= 0)
-                restored.select(model->index(start, Title), model->index(model->rowCount() - 1, ColumnCount - 1));
+            if (start >= 0) restored.select(model->index(start, Title), model->index(row - 1, ColumnCount - 1));
             saved.clear();
             occurrences.clear();
             selection->select(restored, QItemSelectionModel::ClearAndSelect);
@@ -571,6 +578,19 @@ private:
 };
 
 namespace {
+constexpr int minimumTileWidth = tileArt + 24;
+
+class SongGrid final : public QListView {
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QListView::resizeEvent(event);
+        const int columns = std::max(1, viewport()->width() / minimumTileWidth);
+        const int cellWidth = std::max(1, viewport()->rect().right() / columns);
+        if (cellWidth != gridSize().width())
+            setGridSize({cellWidth, gridSize().height()});
+    }
+};
+
 class SongDelegate final : public QStyledItemDelegate {
 public:
     SongDelegate(QAbstractItemView *view, Covers *covers, bool tile)
@@ -627,14 +647,15 @@ public:
         painter->setFont(text);
         painter->setPen(color);
         if (showArtist) title.setHeight(title.height() / 2);
-        painter->drawText(title, Qt::AlignVCenter | Qt::AlignLeft,
+        const auto alignment = tile ? Qt::AlignCenter : Qt::AlignVCenter | Qt::AlignLeft;
+        painter->drawText(title, alignment,
                           painter->fontMetrics().elidedText(song.title, Qt::ElideRight, title.width()));
         if (showArtist) {
             auto muted = color;
             muted.setAlphaF(0.75);
             painter->setFont(option.font);
             painter->setPen(muted);
-            painter->drawText(title.translated(0, title.height()), Qt::AlignVCenter | Qt::AlignLeft,
+            painter->drawText(title.translated(0, title.height()), alignment,
                               option.fontMetrics.elidedText(song.artist, Qt::ElideRight, title.width()));
         }
         painter->restore();
@@ -651,19 +672,21 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     setObjectName("localLibrary");
     setStyleSheet(R"(
         QToolButton { background: palette(button); border: 1px solid transparent;
-                      border-radius: 7px; padding: 4px 7px; }
+                      border-radius: 13px; padding: 4px 7px; }
         QToolButton:hover { background: palette(light); }
         QToolButton:focus, QToolButton:checked { border-color: palette(highlight); }
-        QComboBox { background: palette(base); border: 1px solid palette(mid);
-                    border-radius: 7px; padding: 3px 7px; }
-        QComboBox:focus { border-color: palette(highlight); }
-        QHeaderView::section { background: palette(alternate-base); border: none;
+        QToolButton#playMusic:enabled { background: palette(highlight); color: palette(highlighted-text);
+                                         padding: 4px 9px; font-weight: 600; }
+        QToolButton#playMusic:hover, QToolButton#playMusic:focus { border-color: palette(text); }
+        QHeaderView::section { background: palette(window); border: none;
                                padding: 6px 3px; font-weight: 600; }
-        QTableView#musicTable, QListView#musicGrid { background: palette(alternate-base); }
+        QTableView#musicTable, QListView#musicGrid { background: palette(window); }
     )");
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(20, 16, 20, 12);
-    layout->setSpacing(12);
+    layout->setContentsMargins(12, 8, 12, 8);
+    layout->setSpacing(8);
+    auto *header = new QVBoxLayout;
+    header->setSpacing(2);
     auto *heading = new QHBoxLayout;
     auto *title = new QLabel(tr("Local music"));
     title->setObjectName("title");
@@ -678,7 +701,7 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
         tool->setAccessibleName(label);
         tool->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         tool->setIcon(QIcon::fromTheme(icon, style()->standardIcon(fallback)));
-        tool->setMinimumHeight(32);
+        tool->setMinimumSize(32, 32);
         return tool;
     };
     refresh = button("refreshLibrary", tr("Refresh"), "view-refresh", QStyle::SP_BrowserReload);
@@ -711,11 +734,12 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     heading->addWidget(reportButton);
     heading->addWidget(refresh);
     heading->addWidget(foldersButton);
-    layout->addLayout(heading);
+    header->addLayout(heading);
     summary = new QLabel;
     summary->setObjectName("muted");
     summary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    layout->addWidget(summary);
+    header->addWidget(summary);
+    layout->addLayout(header);
     notice = new QLabel;
     notice->setObjectName("libraryNotice");
     notice->setWordWrap(true);
@@ -732,6 +756,8 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     search = new QLineEdit;
     search->setObjectName("localMusicSearch");
     search->setAccessibleName(tr("Search local music"));
+    search->setToolTip(tr("Press Down to browse results or Enter to play the first match."));
+    search->setAccessibleDescription(search->toolTip());
     search->setClearButtonEnabled(true);
     browse = new QComboBox;
     browse->setObjectName("browseMusic");
@@ -767,7 +793,6 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     playButton = button("playMusic", tr("Play all"), "media-playback-start", QStyle::SP_MediaPlay);
     shuffleButton = button("shuffleMusic", tr("Shuffle"), "media-playlist-shuffle", QStyle::SP_MediaSkipForward);
     queueButton = button("queueMusic", tr("Add to queue"), "list-add", QStyle::SP_FileDialogNewFolder);
-    playButton->setStyleSheet("QToolButton:enabled {background: palette(highlight);color: palette(highlighted-text);border-radius: 7px;padding: 4px 9px; font-weight:600;} QToolButton:hover {border:1px solid palette(text);}");
     toolbar->addWidget(playButton);
     toolbar->addWidget(shuffleButton);
     toolbar->addWidget(queueButton);
@@ -847,14 +872,14 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     table->setColumnWidth(Genre, 130);
     pages->addWidget(table);
 
-    grid = new QListView;
+    grid = new SongGrid;
     grid->setObjectName("musicGrid");
     grid->setSpacing(0);
     grid->setViewMode(QListView::IconMode);
     grid->setMovement(QListView::Static);
     grid->setResizeMode(QListView::Adjust);
     grid->setUniformItemSizes(true);
-    grid->setGridSize({tileArt + 24, tileArt + fontMetrics().height() * 2 + 24});
+    grid->setGridSize({minimumTileWidth, tileArt + fontMetrics().height() * 2 + 24});
     grid->setModel(model);
     grid->setSelectionModel(table->selectionModel());
     new SelectionKeeper(model, table->selectionModel());
@@ -872,6 +897,17 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] { updateSummary(); });
     connect(search, &QLineEdit::textChanged, model, &TrackTable::setQuery);
     connect(search, &QLineEdit::returnPressed, this, [this] { play(0); });
+    auto *focusResults = new QShortcut(QKeySequence(Qt::Key_Down), search);
+    focusResults->setContext(Qt::WidgetShortcut);
+    connect(focusResults, &QShortcut::activated, this, [this] {
+        auto *view = qobject_cast<QAbstractItemView *>(pages->currentWidget());
+        if (!view || !model->rowCount()) return;
+        const auto first = model->index(0, Title);
+        const auto flags = QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows;
+        view->selectionModel()->setCurrentIndex(first, flags);
+        view->setFocus(Qt::ShortcutFocusReason);
+        view->scrollTo(first);
+    });
     connect(scope, &QComboBox::currentIndexChanged, this, &LibraryWidget::applyScope);
     connect(browse, &QComboBox::currentIndexChanged, this, [this](int category) {
         model->browseBy(category);
@@ -906,6 +942,12 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
         switchView->setAccessibleName(label);
         switchView->setIcon(tiles ? QIcon::fromTheme("view-list-details", style()->standardIcon(QStyle::SP_FileDialogDetailedView))
                                   : QIcon::fromTheme("view-grid", style()->standardIcon(QStyle::SP_FileDialogListView)));
+        if (tiles) {
+            auto *selection = grid->selectionModel();
+            const auto current = selection->currentIndex();
+            if (current.column() != Title && selection->isSelected(current))
+                selection->setCurrentIndex(current.siblingAtColumn(Title), QItemSelectionModel::NoUpdate);
+        }
         updateSummary();
         updateLayout();
     });
@@ -934,12 +976,11 @@ LibraryWidget::LibraryWidget(QWidget *parent) : QWidget(parent) {
     connect(queueButton, &QToolButton::clicked, this, [this] { emit queueRequested(selectedOrAll()); });
     connect(more, &QToolButton::clicked, this, [this, more] {
         int row = table->currentIndex().row();
-        if (table->selectionModel()->hasSelection() && !table->selectionModel()->isSelected(model->index(row, Title)))
+        if (!table->selectionModel()->isSelected(model->index(row, Title)))
             row = selectedSongRows(table->selectionModel()).value(0, -1);
         showActions(row, more->mapToGlobal(more->rect().bottomLeft()));
     });
     auto *focusSearch = new QShortcut(QKeySequence::Find, this);
-    focusSearch->setContext(Qt::WidgetWithChildrenShortcut);
     connect(focusSearch, &QShortcut::activated, this, [this] {
         search->setFocus();
         search->selectAll();
@@ -1185,7 +1226,7 @@ void LibraryWidget::resizeEvent(QResizeEvent *event) {
 }
 
 void LibraryWidget::updateLayout() {
-    const int space = width() - 40;
+    const int space = contentsRect().marginsRemoved(layout()->contentsMargins()).width();
     search->setPlaceholderText(space < 530 ? tr("Search songs") : tr("Search songs, artists or albums"));
     for (auto *button : {playButton, shuffleButton, queueButton, refresh, foldersButton, reportButton})
         button->setToolButtonStyle(space < 680 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
@@ -1331,8 +1372,10 @@ void LibraryWidget::copyFiles() {
 }
 
 void LibraryWidget::showActions(int row, const QPoint &point) {
-    if (row >= 0 && !table->selectionModel()->isSelected(model->index(row, 0)))
-        table->selectRow(row);
+    const auto index = model->index(row, Title);
+    auto *selection = table->selectionModel();
+    if (index.isValid() && !selection->isSelected(index))
+        selection->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
     connect(model, &QAbstractItemModel::modelAboutToBeReset, menu, &QMenu::close);

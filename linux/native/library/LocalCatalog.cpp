@@ -117,11 +117,10 @@ const Track *LocalCatalog::find(const QString &path) const {
 }
 
 const Track *LocalCatalog::match(const MediaItem &song) const {
-    if (song.kind != Kind::Song || !song.isPublic || song.live || song.durationMs <= 0 || song.id.isEmpty() ||
-        song.url.isLocalFile() || song.extra.value("isUpcoming").toBool() ||
-        song.extra.value("isShort").toBool() || song.extra.value("downloaded").toBool() ||
-        song.extra.value("manualVersion").toBool() ||
-        store.setting("music.preferServer." + song.id, false).toBool())
+    if (byTitle.isEmpty() || song.kind != Kind::Song || !song.isPublic || song.live ||
+        song.durationMs <= 0 || song.id.isEmpty() || song.url.isLocalFile() ||
+        song.extra.value("isUpcoming").toBool() || song.extra.value("isShort").toBool() ||
+        song.extra.value("downloaded").toBool() || song.extra.value("manualVersion").toBool())
         return nullptr;
     auto artist = label(song.author);
     if (artist.endsWith(" - topic"))
@@ -129,9 +128,11 @@ const Track *LocalCatalog::match(const MediaItem &song) const {
     const auto title = songTitle(label(song.title), artist);
     if (unknown(title) || unknown(artist))
         return nullptr;
+    const auto range = byTitle.equal_range(title);
+    if (range.first == range.second)
+        return nullptr;
     const auto album = label(song.album);
     const Track *result = nullptr;
-    const auto range = byTitle.equal_range(title);
     for (auto it = range.first; it != range.second; ++it) {
         const auto &track = songs.at(it.value());
         if (track.revision.bytes <= 0 || qAbs(track.durationMs - song.durationMs) > recordingToleranceMs ||
@@ -142,6 +143,8 @@ const Track *LocalCatalog::match(const MediaItem &song) const {
             return nullptr;
         result = &track;
     }
+    if (result && store.setting("music.preferServer." + song.id, false).toBool())
+        return nullptr;
     return result;
 }
 

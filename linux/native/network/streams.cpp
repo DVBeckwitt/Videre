@@ -3,6 +3,7 @@
 #include "core/durable.h"
 #include "core/publisher.h"
 #include "network/companions.h"
+#include "stream_audio.h"
 #include "stream_hls.h"
 #include <QJsonArray>
 #include <QJsonObject>
@@ -31,15 +32,18 @@ int positiveNumber(const QJsonValue &value) {
 }
 
 int videoHeight(const QJsonObject &format) {
-    if (int height = positiveNumber(format.value("height")))
+    if (int height = positiveNumber(format.value(u"height")))
         return height;
     static const QRegularExpression quality(QStringLiteral("^(\\d+)[pP]"));
     for (const auto *key : {"qualityLabel", "resolution"}) {
-        const auto match = quality.match(format.value(key).toString());
+        const auto label = format.value(QLatin1String(key)).toString();
+        if (label.isEmpty())
+            continue;
+        const auto match = quality.match(label);
         if (match.hasMatch())
             return match.captured(1).toInt();
     }
-    const auto size = format.value("size").toString();
+    const auto size = format.value(u"size").toString();
     if (size.contains('x'))
         return size.section('x', 1, 1).toInt();
     return 0;
@@ -134,9 +138,11 @@ QUrl mediaUrl(const QUrl &instance, const QString &raw, bool playlist, const QLi
     if (!url.isValid() || url.hasFragment() || url.authority().contains('@') || url.path().isEmpty() ||
         unsafePath(url.path(QUrl::FullyDecoded)))
         return {};
-    const QUrl base = instance.adjusted(QUrl::StripTrailingSlash);
     if (url.isRelative()) {
-        url = QUrl(base.toString(QUrl::FullyEncoded) + '/').resolved(url);
+        auto base = instance;
+        if (!raw.startsWith('/'))
+            base.setPath(base.path() + '/');
+        url = base.resolved(url);
     } else if (!playlist && (url.host().endsWith(".googlevideo.com") || url.host() == "googlevideo.com")) {
         if (url.path() != "/videoplayback" || !((url.scheme() == "https" && url.port(443) == 443) ||
                                                 (url.scheme() == "http" && url.port(80) == 80)))
@@ -144,8 +150,8 @@ QUrl mediaUrl(const QUrl &instance, const QString &raw, bool playlist, const QLi
         QUrlQuery query(url);
         query.removeAllQueryItems("host");
         query.addQueryItem("host", url.host());
-        url = base;
-        url.setPath(base.path() + "/videoplayback");
+        url = instance;
+        url.setPath(instance.path() + "/videoplayback");
         url.setQuery(query);
     }
     if (!playlist && companionMedia(companions, url))
@@ -171,20 +177,21 @@ QJsonObject castTrack(const QJsonObject &format) {
     static const QRegularExpression range(R"(\A[0-9]{1,18}-[0-9]{1,18}\z)");
     static const QRegularExpression numeric(R"(\A[0-9]{1,10}\z)");
     QJsonObject result;
-    const auto type = format.value("type").toString().trimmed();
+    const auto type = format.value(u"type").toString().trimmed();
     if (mime.match(type).hasMatch())
         result.insert("type", type);
-    const auto size = format.value("size").toString();
-    if (dimensions.match(size).hasMatch())
+    const auto size = format.value(u"size").toString();
+    if (!size.isEmpty() && dimensions.match(size).hasMatch())
         result.insert("size", size);
     for (const auto *key : {"init", "index"}) {
-        const auto text = format.value(key).toString();
-        if (range.match(text).hasMatch())
+        const auto text = format.value(QLatin1String(key)).toString();
+        if (!text.isEmpty() && range.match(text).hasMatch())
             result.insert(key, text);
     }
     for (const auto *key : {"itag", "bitrate", "fps"}) {
-        const auto field = format.value(key);
-        if ((field.isDouble() && field.toInteger(-1) >= 0) || numeric.match(field.toString()).hasMatch())
+        const auto field = format.value(QLatin1String(key));
+        if ((field.isDouble() && field.toInteger(-1) >= 0) ||
+            (field.isString() && numeric.match(field.toString()).hasMatch()))
             result.insert(key, field);
     }
     return result;
@@ -203,19 +210,19 @@ QList<Candidate> availableStreams(const QJsonObject &metadata, const QUrl &insta
     QList<Candidate> result;
     QSet<QUrl> seen;
     for (bool adaptive : {false, true}) {
-        const auto formats = metadata.value(adaptive ? "adaptiveFormats" : "formatStreams").toArray();
+        const auto formats = metadata.value(adaptive ? u"adaptiveFormats" : u"formatStreams").toArray();
         for (const auto value : formats) {
             const auto format = value.toObject();
-            if (!adaptive && (positiveNumber(format.value("itag")) == 22 ||
-                              format.value("quality").toString().compare("hd720", Qt::CaseInsensitive) == 0))
+            if (!adaptive && (positiveNumber(format.value(u"itag")) == 22 ||
+                              format.value(u"quality").toString().compare("hd720", Qt::CaseInsensitive) == 0))
                 continue;
-            const auto mime = format.value("type").toString().section(';', 0, 0).trimmed().toLower();
+            const auto mime = format.value(u"type").toString().section(';', 0, 0).trimmed().toLower();
             static const QSet<QString> supported = {"video/mp4",  "video/webm", "audio/mp4", "audio/webm",
                                                     "audio/mpeg", "audio/ogg",  "audio/aac", "audio/opus",
                                                     "audio/flac", "audio/x-m4a"};
             if (!supported.contains(mime))
                 continue;
-            const QString raw = format.value("url").toString().trimmed();
+            const QString raw = format.value(u"url").toString().trimmed();
             const QUrl url = mediaUrl(instance, raw, false, companions);
             if (url.isEmpty()) {
                 const QUrl candidate(raw, QUrl::StrictMode);
@@ -228,33 +235,37 @@ QList<Candidate> availableStreams(const QJsonObject &metadata, const QUrl &insta
             if (seen.contains(url))
                 continue;
             seen.insert(url);
-            const auto track = format.value("audioTrack").toObject();
+            const bool audio = mime.startsWith("audio/");
+            const bool videoOnly = adaptive && !audio;
+            if (audioOnly && videoOnly)
+                continue;
+            const auto track = format.value(u"audioTrack").toObject();
             Stream stream;
             stream.url = url;
             stream.mime = mime;
-            stream.audioOnly = mime.startsWith("audio/");
-            stream.videoOnly = adaptive && !stream.audioOnly;
-            const auto length = format.value("clen");
+            stream.audioOnly = audio;
+            stream.videoOnly = videoOnly;
+            const auto length = format.value(u"clen");
             stream.size =
                 std::max<qint64>(0, length.isString() ? length.toString().toLongLong() : length.toInteger());
             const int height = videoHeight(format);
-            const int bitrate = positiveNumber(format.value("bitrate"));
-            stream.language = track.value("id").toString().section('.', 0, 0);
+            const int bitrate = positiveNumber(format.value(u"bitrate"));
+            stream.language = track.value(u"id").toString().section('.', 0, 0);
             if (stream.audioOnly) {
-                stream.label = track.value("displayName").toString();
+                stream.label = track.value(u"displayName").toString();
                 if (bitrate > 0) {
                     if (!stream.label.isEmpty())
                         stream.label += " · ";
                     stream.label += QStringLiteral("%1 kb/s").arg(bitrate / 1000);
                 }
             } else {
-                stream.label = format.value("qualityLabel").toString();
+                stream.label = format.value(u"qualityLabel").toString();
                 if (stream.label.isEmpty() && height > 0)
                     stream.label = QStringLiteral("%1p").arg(height);
             }
             if (stream.label.isEmpty())
                 stream.label = mime.section('/', 1).toUpper();
-            result.append({stream, height, bitrate, track.value("audioIsDefault").toBool(), format});
+            result.append({stream, height, bitrate, track.value(u"audioIsDefault").toBool(), format});
         }
     }
     std::stable_sort(result.begin(), result.end(), [audioOnly](const Candidate &a, const Candidate &b) {
@@ -373,6 +384,7 @@ struct Resource {
     hls::Part part = hls::Part::None;
     Role role = Role::Combined;
     quint64 request = 0;
+    qint64 size = 0;
 };
 
 struct Attempt {
@@ -399,6 +411,8 @@ struct Route {
     QByteArray authority;
     Headers headers;
     QPointer<QNetworkAccessManager> manager;
+    QPointer<StreamAudio> observer;
+    std::weak_ptr<void> lease;
     bool suggestHosts = false;
     QUrl requestedHost;
     QHash<QByteArray, Resource> resources;
@@ -409,6 +423,12 @@ struct Route {
     Attempt audio;
     Attempt videoPlaylist;
     Attempt audioPlaylist;
+
+    void refuse() {
+        refused = true;
+        if (observer)
+            observer->retire(lease);
+    }
 
     quint64 begin(Resource &resource) {
         if (resource.caption)
@@ -509,6 +529,20 @@ constexpr qint64 maximumRequestBytes = 16 * 1024;
 // to the network reply instead of accumulating the whole video in memory.
 constexpr qint64 windowBytes = 256 * 1024;
 
+qsizetype wholeMediaSize(const QNetworkReply &reply, int status) {
+    const auto length = reply.rawHeader("Content-Length");
+    const auto range = reply.rawHeader("Content-Range");
+    const auto total = status == 200 ? length : range.mid(range.lastIndexOf('/') + 1);
+    const int size = total.toInt();
+    if (size <= 0 || size > StreamAudio::limit || total != QByteArray::number(size))
+        return 0;
+    if (reply.hasRawHeader("Content-Length") && (length != total || reply.hasRawHeader("Transfer-Encoding")))
+        return 0;
+    if (status == 200)
+        return reply.hasRawHeader("Content-Range") ? 0 : size;
+    return range == "bytes 0-" + QByteArray::number(size - 1) + '/' + total ? size : 0;
+}
+
 class Transfer final : public QObject {
   public:
     Transfer(QTcpSocket *socket, Route &route) : QObject(socket), socket(socket), route(route) {
@@ -531,6 +565,8 @@ class Transfer final : public QObject {
 
   private:
     void cancel() {
+        if (audioRequest && route.observer)
+            route.observer->cancel(std::exchange(audioRequest, 0));
         timeout.stop();
         releaseReply();
     }
@@ -559,7 +595,7 @@ class Transfer final : public QObject {
         if (caption)
             route.retire(path);
         else
-            route.refused = true;
+            route.refuse();
     }
 
     void fail(int status) {
@@ -627,8 +663,12 @@ class Transfer final : public QObject {
             range.clear();
             ifRange.clear();
         }
-        if (!head)
+        if (!head) {
             sequence = route.begin(*resource);
+            if (route.observer && !caption && part == hls::Part::None && resource->role != Role::Video &&
+                resource->size <= StreamAudio::limit)
+                audioRequest = route.observer->begin(route.lease, route.authority, path);
+        }
         fetch(resource->target);
     }
 
@@ -693,7 +733,7 @@ class Transfer final : public QObject {
         if (!status && !reply->isFinished())
             return false;
         if (status == 429 || reply->hasRawHeader("Retry-After"))
-            route.refused = true;
+            route.refuse();
         if (status == 401 || status == 403 || status == 407 || status == 451 ||
             reply->hasRawHeader("WWW-Authenticate") || reply->hasRawHeader("Proxy-Authenticate")) {
             refuse();
@@ -778,7 +818,7 @@ class Transfer final : public QObject {
             static const QSet<QByteArray> boxes{"ftyp", "styp", "moof", "sidx",
                                                 "emsg", "mdat", "free", "prft"};
             if (!(part == hls::Part::Segment ? transport : boxes.contains(prefix.mid(4, 4)))) {
-                route.refused = true;
+                route.refuse();
                 fail(502);
                 return false;
             }
@@ -795,6 +835,12 @@ class Transfer final : public QObject {
         }
         sent = true;
         socket->write(response + "\r\n");
+        if (audioRequest) {
+            audioSize = wholeMediaSize(*reply, status);
+            const auto declared = route.resources.value(path).size;
+            if (!audioSize || (declared && declared != audioSize))
+                audioRequest = 0;
+        }
         return true;
     }
 
@@ -814,7 +860,7 @@ class Transfer final : public QObject {
                 return fail(409);
             output = route.rewritePlaylist(path, part, reply->url(), playlistBytes);
             if (output.isEmpty()) {
-                route.refused = true;
+                route.refuse();
                 return fail(502);
             }
         }
@@ -840,6 +886,8 @@ class Transfer final : public QObject {
             const auto bytes = reply->read(windowBytes - socket->bytesToWrite());
             if (bytes.isEmpty() || socket->write(bytes) != bytes.size())
                 return fail(502);
+            if (audioRequest && route.observer)
+                route.observer->append(audioRequest, audioSize, bytes);
             received = true;
         }
         if (reply->isFinished() && (head || !reply->bytesAvailable())) {
@@ -850,6 +898,8 @@ class Transfer final : public QObject {
                     interrupted();
                 return fail(502);
             }
+            if (audioRequest && route.observer)
+                route.observer->finish(std::exchange(audioRequest, 0), audioSize);
             cancel();
             socket->disconnectFromHost();
         } else if (socket->bytesToWrite() >= windowBytes) {
@@ -871,6 +921,8 @@ class Transfer final : public QObject {
     QByteArray playlistBytes;
     hls::Part part = hls::Part::None;
     quint64 sequence = 0;
+    quint64 audioRequest = 0;
+    qsizetype audioSize = 0;
     bool sent = false;
     bool head = false;
     bool caption = false;
@@ -914,13 +966,18 @@ class Streams::Lease final : public QObject {
 
     void stop() {
         server.close();
-        route.refused = true;
+        route.refuse();
         for (auto *socket : server.findChildren<QTcpSocket *>())
             socket->abort();
         route.headers.clear();
         route.resources.clear();
         route.windows.clear();
         route.requestedHost.clear();
+    }
+
+    void observeAudio(StreamAudio *observer, const std::weak_ptr<void> &lease) {
+        route.observer = observer;
+        route.lease = lease;
     }
 
     QUrl takeRequestedHost() { return std::exchange(route.requestedHost, {}); }
@@ -937,8 +994,8 @@ class Streams::Lease final : public QObject {
         const auto role = stream.videoOnly                ? Role::Video
                           : stream.audioOnly || audioOnly ? Role::Audio
                                                           : Role::Combined;
-        route.resources.insert(path,
-                               {stream.url, caption, playlist ? hls::Part::Root : hls::Part::None, role});
+        route.resources.insert(
+            path, {stream.url, caption, playlist ? hls::Part::Root : hls::Part::None, role, 0, stream.size});
         return QUrl::fromEncoded("http://" + route.authority + path);
     }
 
@@ -948,6 +1005,10 @@ class Streams::Lease final : public QObject {
 };
 
 Streams::~Streams() { invalidate(); }
+
+void Streams::setAudioObserver(StreamAudio *observer) {
+    audioObserver = observer;
+}
 
 QString Streams::takePlaybackError(const Source &source, QUrl *requestedHost) {
     if (requestedHost)
@@ -1066,7 +1127,7 @@ Source Streams::resolve(const QJsonObject &metadata, const MediaItem &item, cons
     for (const auto &c : available) {
         if (standaloneAudio && !c.stream.audioOnly)
             continue;
-        if (c.stream.videoOnly && (audioOnly || audio == available.cend()))
+        if (c.stream.videoOnly && audio == available.cend())
             continue;
         if (c.stream.audioOnly) {
             if (soundtrack < 0 ||
@@ -1128,6 +1189,12 @@ Source Streams::resolve(const QJsonObject &metadata, const MediaItem &item, cons
         std::make_unique<Lease>(manager, Scope::Instance, base, headers, companions, suggestHosts), result);
     if (!lease)
         return result;
+    if (audioObserver && !download && !item.live &&
+        (!metadata.contains("liveNow") || !metadata.value("liveNow").toBool(true)) &&
+        !result.extra.value("leasedHls").toBool() && headers.isEmpty() && item.isPublic &&
+        (item.kind == Kind::Video || item.kind == Kind::Song) &&
+        !restrictedPlaybackOrigin(item) && !restrictedPlaybackOrigin(metadata))
+        lease->observeAudio(audioObserver, result.lease);
     if (!download) {
         result.extra.insert("castTracks", tracks);
         result.subtitles = captions(metadata, base, item.id);

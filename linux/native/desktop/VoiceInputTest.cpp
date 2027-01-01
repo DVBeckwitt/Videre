@@ -1,4 +1,5 @@
 #include "VoiceInput.h"
+#include "Navigation.h"
 #include "core/app.h"
 
 #include <QApplication>
@@ -72,9 +73,10 @@ private slots:
         QVERIFY(server.registerVirtualObject("/", &fixture));
         QVERIFY(server.registerService(speech));
         QLineEdit field("draft");
-        QPushButton mic, music;
+        Header header;
+        QPushButton mic;
         QSignalSpy submitted(&field, &QLineEdit::returnPressed);
-        installVoiceInput(app, &field, &mic, &music);
+        installVoiceInput(app, &field, &mic, &header);
         for (int task = 1; task <= 3; ++task) {
             QTRY_VERIFY(mic.isVisible() && mic.isEnabled());
             mic.click();
@@ -120,10 +122,11 @@ private slots:
         App app(store);
         FakeSpeech service;
         QLineEdit field("existing draft");
-        QPushButton mic, music;
+        Header header;
+        QPushButton mic;
         QSignalSpy submit(&field, &QLineEdit::returnPressed);
         QSignalSpy edited(&field, &QLineEdit::textEdited);
-        installVoiceInput(app, &field, &mic, &music, &service);
+        installVoiceInput(app, &field, &mic, &header, &service);
         QVERIFY(mic.isHidden());
         QVERIFY(mic.shortcut().isEmpty());
         emit service.available(true);
@@ -156,8 +159,9 @@ private slots:
         App app(store);
         FakeSpeech service;
         QLineEdit field("draft");
-        QPushButton mic, music;
-        installVoiceInput(app, &field, &mic, &music, &service);
+        Header header;
+        QPushButton mic;
+        installVoiceInput(app, &field, &mic, &header, &service);
         emit service.available(true);
         mic.activateWindow();
         QTRY_VERIFY(mic.isActiveWindow());
@@ -183,10 +187,11 @@ private slots:
         App app(store);
         FakeSpeech service;
         QLineEdit field("draft");
-        QPushButton mic, music;
-        installVoiceInput(app, &field, &mic, &music, &service);
+        Header header;
+        QPushButton mic;
+        installVoiceInput(app, &field, &mic, &header, &service);
         emit service.available(true);
-        for (int attempt = 0; attempt < 3; ++attempt) {
+        for (int attempt = 0; attempt < 4; ++attempt) {
             mic.click();
             auto *dialog = mic.findChild<QDialog *>("voiceConsent");
             QVERIFY(dialog);
@@ -197,11 +202,16 @@ private slots:
                 dialog->reject();
             else if (attempt == 1)
                 QVERIFY(store.switchProfile(store.addProfile("Other")));
-            else
+            else if (attempt == 2) {
+                header.setMusic(false);
+                QCOMPARE(service.cancels, attempt);
+                header.setMusic(true);
+            } else {
                 field.setText("replacement");
+            }
             QCOMPARE(service.cancels, attempt + 1);
             emit service.decoded("late");
-            QCOMPARE(field.text(), attempt == 2 ? QStringLiteral("replacement") : QStringLiteral("draft"));
+            QCOMPARE(field.text(), attempt == 3 ? QStringLiteral("replacement") : QStringLiteral("draft"));
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         }
     }

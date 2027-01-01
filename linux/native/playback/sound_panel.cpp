@@ -1,4 +1,5 @@
 #include "sound_panel.h"
+#include "desktop/TouchScroll.h"
 #include "engine.h"
 
 #include <QBoxLayout>
@@ -8,21 +9,58 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QLabel>
+#include <QLocale>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
 
 #include <cmath>
+#include <stdexcept>
 
 namespace videre {
 
 namespace {
 constexpr int settingsDelayMs = 300;
 enum class Transition { Continuous, Pause, Fade, Crossfade, Gapless };
+
+QScrollArea *settingsTab(QTabWidget *tabs, const QString &title) {
+    auto *scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setBackgroundRole(QPalette::Window);
+    scroll->setWidgetResizable(true);
+    scroll->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
+    auto *content = new QWidget;
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
+    scroll->setWidget(content);
+    enableTouchScroll(scroll);
+    tabs->addTab(scroll, title);
+    return scroll;
+}
+
+QFormLayout *settingsGroup(QScrollArea *page) {
+    auto *group = new QFrame;
+    group->setObjectName("soundGroup");
+    auto *form = new QFormLayout(group);
+    form->setContentsMargins(14, 12, 14, 12);
+    form->setHorizontalSpacing(16);
+    form->setVerticalSpacing(8);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    auto *layout = page->widget()->layout();
+    layout->setAlignment(Qt::AlignTop);
+    layout->addWidget(group);
+    return form;
+}
 
 QString outputKey(const QString &name) {
     const auto hash = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256);
@@ -78,17 +116,17 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     : QDialog(parent), app_(app), engine_(&engine) {
     setObjectName("soundPanel");
     setWindowTitle(tr("Sound and speed"));
-    resize(560, 390);
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(settingsDelayMs);
     connect(&saveTimer_, &QTimer::timeout, this, &SoundPanel::writeSettings);
 
     auto *layout = new QVBoxLayout(this);
     tabs_ = new QTabWidget(this);
-    layout->addWidget(tabs_);
-    auto *playback = new QWidget(tabs_);
-    auto *settings = new QFormLayout(playback);
-    tabs_->addTab(playback, tr("Playback"));
+    tabs_->setStyleSheet("QFrame#soundGroup { background: palette(alternate-base); border-radius: 12px; }");
+    layout->addWidget(tabs_, 1);
+    auto *playbackTab = settingsTab(tabs_, tr("Playback"));
+    auto *settings = settingsGroup(playbackTab);
+    auto *playback = settings->parentWidget();
     auto spin = [](QFormLayout *form, const QString &title, double min, double max, double step,
                    const QString &suffix) {
         auto *field = new QDoubleSpinBox(form->parentWidget());
@@ -99,22 +137,86 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
         form->addRow(title, field);
         return field;
     };
-    speed_ = spin(settings, tr("Speed"), .1, 6., .05, QStringLiteral("×"));
+    auto *volumeRow = new QHBoxLayout;
+    musicVolume_ = new QSlider(Qt::Horizontal, playback);
+    musicVolume_->setObjectName("musicPlaybackVolume");
+    musicVolume_->setAccessibleName(tr("Music volume"));
+    musicVolume_->setToolTip(tr("Adjusts songs independently of video and podcast volume."));
+    musicVolume_->setRange(0, 100);
+    musicVolume_->setSingleStep(5);
+    auto *percent = new QLabel(tr("0%"), playback);
+    percent->setMinimumWidth(percent->fontMetrics().horizontalAdvance(tr("100%")));
+    percent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    volumeRow->addWidget(musicVolume_);
+    volumeRow->addWidget(percent);
+    settings->addRow(tr("Music volume"), volumeRow);
+    connect(musicVolume_, &QSlider::valueChanged, this, [this, percent](int value) {
+        percent->setText(tr("%1%").arg(value));
+        if (!reading_) {
+            engine_->setVolumeGain(volumeGain(item_));
+            changed();
+        }
+    });
+
+    auto *speedRow = new QHBoxLayout;
+    speed_ = new QDoubleSpinBox(playback);
     speed_->setObjectName("playbackSpeed");
+    speed_->setAccessibleName(tr("Speed"));
+    speed_->setRange(.1, 6.);
+    speed_->setSuffix(QStringLiteral("×"));
+    speed_->setKeyboardTracking(false);
     speed_->setValue(app.state().rate);
-    connect(speed_, &QDoubleSpinBox::valueChanged, this,
-            [this](double rate) { emit app_.rateRequested(rate); });
-    connect(&app, &App::stateChanged, this, [this](const PlayerState &state) {
+    auto *presets = new QComboBox(playback);
+    presets->setObjectName("playbackSpeedPreset");
+    presets->setAccessibleName(tr("Speed preset"));
+    presets->setPlaceholderText(tr("Custom"));
+    for (const auto rate : {.5, .75, 1., 1.25, 1.5, 1.75, 2., 3.})
+        presets->addItem(QLocale().toString(rate) + QStringLiteral("×"), rate);
+    auto *step = new QComboBox(playback);
+    step->setObjectName("playbackSpeedStep");
+    step->setAccessibleName(tr("Speed adjustment step"));
+    for (const auto increment : {.01, .05, .1, .25})
+        step->addItem(tr("Step %1×").arg(QLocale().toString(increment)), increment);
+    connect(step, &QComboBox::currentIndexChanged, this,
+            [this, step] { speed_->setSingleStep(step->currentData().toDouble()); });
+    step->setCurrentIndex(step->findData(.05));
+    speedRow->addWidget(speed_, 1);
+    speedRow->addWidget(presets);
+    speedRow->addWidget(step);
+    settings->addRow(tr("Speed"), speedRow);
+    const auto syncPreset = [presets](double rate) {
+        const QSignalBlocker blocker(presets);
+        presets->setCurrentIndex(presets->findData(rate));
+    };
+    syncPreset(speed_->value());
+    connect(presets, &QComboBox::currentIndexChanged, this, [this, presets](int index) {
+        if (index >= 0)
+            speed_->setValue(presets->itemData(index).toDouble());
+    });
+    connect(speed_, &QDoubleSpinBox::valueChanged, this, [this, syncPreset](double rate) {
+        syncPreset(rate);
+        emit app_.rateRequested(rate);
+    });
+    connect(&app, &App::stateChanged, this, [this, syncPreset](const PlayerState &state) {
         if (qAbs(state.rate - speed_->value()) < .005)
             return;
         const QSignalBlocker blocker(speed_);
         speed_->setValue(state.rate);
+        syncPreset(speed_->value());
     });
+    auto *pitchRow = new QHBoxLayout;
     pitch_ = new QSpinBox(playback);
     pitch_->setObjectName("playbackPitch");
+    pitch_->setAccessibleName(tr("Pitch"));
     pitch_->setRange(-12, 12);
     pitch_->setSuffix(tr(" semitones"));
-    settings->addRow(tr("Pitch"), pitch_);
+    auto *resetPitch = new QPushButton(tr("Reset pitch"), playback);
+    resetPitch->setObjectName("resetPitch");
+    resetPitch->setAutoDefault(false);
+    pitchRow->addWidget(pitch_, 1);
+    pitchRow->addWidget(resetPitch);
+    settings->addRow(tr("Pitch"), pitchRow);
+    connect(resetPitch, &QPushButton::clicked, this, [this] { pitch_->setValue(0); });
     connect(pitch_, &QSpinBox::valueChanged, this, [this] {
         if (!reading_) {
             applyPitch();
@@ -158,23 +260,25 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
         emit soundChanged();
     });
     auto *hint =
-        new QLabel(tr("Equalizer and level settings are saved separately for each output."), playback);
+        new QLabel(tr("Equalizer and ReplayGain settings are saved separately for each output."), playback);
+    hint->setObjectName("muted");
     hint->setWordWrap(true);
     settings->addRow(hint);
 
-    silence_ = new QCheckBox(tr("Skip silence in audio"), playback);
+    auto *behavior = settingsGroup(playbackTab);
+    silence_ = new QCheckBox(tr("Skip silence in audio"), behavior->parentWidget());
     silence_->setObjectName("skipSilence");
-    settings->addRow(silence_);
+    behavior->addRow(silence_);
     connect(silence_, &QCheckBox::toggled, this, [this](bool enabled) {
         if (!reading_) {
             engine_->setSkipSilence(enabled);
             changed();
         }
     });
-    pauseAtZero_ = new QCheckBox(tr("Pause music at zero volume"), playback);
-    resumeOnRise_ = new QCheckBox(tr("Resume when volume rises"), playback);
-    settings->addRow(pauseAtZero_);
-    settings->addRow(resumeOnRise_);
+    pauseAtZero_ = new QCheckBox(tr("Pause music at zero player volume"), behavior->parentWidget());
+    resumeOnRise_ = new QCheckBox(tr("Resume when volume rises"), behavior->parentWidget());
+    behavior->addRow(pauseAtZero_);
+    behavior->addRow(resumeOnRise_);
     connect(pauseAtZero_, &QCheckBox::toggled, this, [this](bool enabled) {
         resumeOnRise_->setEnabled(enabled);
         if (!reading_)
@@ -185,7 +289,7 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
             app_.store().setSetting("resumeOnRise", enabled);
     });
 
-    transition_ = new QComboBox(playback);
+    transition_ = new QComboBox(behavior->parentWidget());
     transition_->setObjectName("songTransition");
     transition_->addItems({tr("Play next immediately"), tr("Pause between songs"),
                            tr("Fade local songs in and out"), tr("Crossfade consecutive local songs"),
@@ -193,12 +297,12 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     transition_->setToolTip(tr("Crossfade uses the system audio output and queue order. "
                                "Gapless playback requires matching audio formats and gain on consecutive local album tracks, "
                                "no equalizer, silence skipping or cue clips. Saved progress takes priority."));
-    settings->addRow(tr("Song transitions"), transition_);
-    transitionSeconds_ = new QSpinBox(playback);
+    behavior->addRow(tr("Song transitions"), transition_);
+    transitionSeconds_ = new QSpinBox(behavior->parentWidget());
     transitionSeconds_->setObjectName("transitionSeconds");
     transitionSeconds_->setRange(1, 10);
     transitionSeconds_->setSuffix(tr(" s"));
-    settings->addRow(tr("Transition length"), transitionSeconds_);
+    behavior->addRow(tr("Transition length"), transitionSeconds_);
     const auto changeTransition = [this] {
         if (!reading_) {
             applyTransition();
@@ -208,21 +312,34 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     connect(transition_, &QComboBox::currentIndexChanged, this, changeTransition);
     connect(transitionSeconds_, &QSpinBox::valueChanged, this, changeTransition);
 
-    auto *eq = new QWidget(tabs_);
-    tabs_->addTab(eq, tr("Equalizer"));
+    auto *equalizerTab = settingsTab(tabs_, tr("Equalizer"));
+    auto *eq = new QFrame;
+    eq->setObjectName("soundGroup");
+    equalizerTab->widget()->layout()->addWidget(eq);
     auto *eqLayout = new QVBoxLayout(eq);
+    eqLayout->setContentsMargins(14, 12, 14, 12);
+    eqLayout->setSpacing(12);
     enableEq_ = new QCheckBox(tr("Enable equalizer"), eq);
     enableEq_->setObjectName("enableEqualizer");
-    eqLayout->addWidget(enableEq_);
+    auto *eqRow = new QHBoxLayout;
+    eqRow->addWidget(enableEq_);
+    eqRow->addStretch();
+    auto *bass = new QPushButton(tr("Bass boost"), eq);
+    bass->setObjectName("boostBass");
+    auto *treble = new QPushButton(tr("Treble boost"), eq);
+    treble->setObjectName("boostTreble");
+    eqRow->addWidget(bass);
+    eqRow->addWidget(treble);
+    eqLayout->addLayout(eqRow);
     auto *bandRow = new QHBoxLayout;
     bandRow->setSpacing(4);
     eqLayout->addLayout(bandRow, 1);
-    for (const QString &label :
-         QStringList{"31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"}) {
+    for (const auto hz : Engine::equalizerFrequencies) {
+        const auto label = hz >= 1000 ? QString::number(hz / 1000) + "k" : QString::number(qRound(hz));
         auto *column = new QVBoxLayout;
         auto *slider = new QSlider(Qt::Vertical, eq);
         slider->setObjectName("band" + label);
-        slider->setAccessibleName(tr("%1 Hz").arg(label));
+        slider->setAccessibleName(tr("%1 Hz").arg(hz));
         slider->setRange(-12, 12);
         slider->setPageStep(3);
         slider->setTickInterval(6);
@@ -251,24 +368,39 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
         }
     });
     auto *bottom = new QHBoxLayout;
-    bottom->addWidget(new QLabel(tr("Gain in dB · Frequency in Hz"), eq));
+    auto *units = new QLabel(tr("Gain in dB · Frequency in Hz"), eq);
+    units->setObjectName("muted");
+    bottom->addWidget(units);
     bottom->addStretch();
-    auto *flat = new QPushButton(tr("Reset bands"), eq);
+    auto *flat = new QPushButton(tr("Reset equalizer"), eq);
+    flat->setObjectName("resetEqualizer");
     bottom->addWidget(flat);
     eqLayout->addLayout(bottom);
-    connect(flat, &QPushButton::clicked, this, [this] {
-        reading_ = true;
-        for (auto *band : std::as_const(bands_))
-            band->setValue(0);
-        reading_ = false;
-        applyEq();
-        changed();
-    });
+    for (auto *button : {bass, treble, flat})
+        button->setAutoDefault(false);
+    connect(bass, &QPushButton::clicked, this, [this] { applyPreset(EqualizerPreset::Bass); });
+    connect(treble, &QPushButton::clicked, this, [this] { applyPreset(EqualizerPreset::Treble); });
+    connect(flat, &QPushButton::clicked, this, [this] { applyPreset(EqualizerPreset::Flat); });
 
-    timing_ = new QWidget(tabs_);
-    tabs_->addTab(timing_, tr("Levels and timing"));
-    auto *levelsLayout = new QFormLayout(timing_);
-    replay_ = new QComboBox(timing_);
+    auto *timingTab = settingsTab(tabs_, tr("Levels and timing"));
+    timing_ = timingTab;
+    auto *levelsLayout = settingsGroup(timingTab);
+    stableVolume_ = new QCheckBox(tr("Stable volume"), levelsLayout->parentWidget());
+    stableVolume_->setObjectName("stableVolume");
+    stableVolume_->setToolTip(tr("Soften loud passages without raising quiet sounds."));
+    voiceBoost_ = new QCheckBox(tr("Voice boost"), levelsLayout->parentWidget());
+    voiceBoost_->setObjectName("voiceBoost");
+    voiceBoost_->setToolTip(tr("Emphasize speech frequencies while leaving headroom for peaks."));
+    for (auto *effect : {stableVolume_, voiceBoost_}) {
+        levelsLayout->addRow(effect);
+        connect(effect, &QCheckBox::toggled, this, [this] {
+            if (!reading_) {
+                engine_->setSoundEffects(stableVolume(), voiceBoost());
+                changed();
+            }
+        });
+    }
+    replay_ = new QComboBox(levelsLayout->parentWidget());
     replay_->setObjectName("replayGain");
     replay_->addItems({tr("Off"), tr("Track"), tr("Album"), tr("Album for whole-album queues")});
     levelsLayout->addRow(tr("ReplayGain"), replay_);
@@ -278,9 +410,10 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     untagged_->setObjectName("untaggedPreamp");
     untagged_->setToolTip(
         tr("Also used with ReplayGain off. Positive gain is limited to avoid clipping."));
-    audioDelay_ = spin(levelsLayout, tr("Audio delay"), -10, 10, .05, tr(" s"));
-    subDelay_ = spin(levelsLayout, tr("Subtitle delay"), -60, 60, .1, tr(" s"));
-    subSize_ = spin(levelsLayout, tr("Subtitle scale"), .25, 4, .1, QStringLiteral("×"));
+    auto *timingLayout = settingsGroup(timingTab);
+    audioDelay_ = spin(timingLayout, tr("Audio delay"), -10, 10, .05, tr(" s"));
+    subDelay_ = spin(timingLayout, tr("Subtitle delay"), -60, 60, .1, tr(" s"));
+    subSize_ = spin(timingLayout, tr("Subtitle scale"), .25, 4, .1, QStringLiteral("×"));
     connect(replay_, &QComboBox::currentIndexChanged, this, [this] {
         if (!reading_) {
             applyGain();
@@ -316,6 +449,7 @@ SoundPanel::SoundPanel(App &app, Engine &engine, QWidget *parent)
     connect(this, &QDialog::finished, this, &SoundPanel::save);
     readSettings();
     refreshDevices();
+    resize(QSize(560, 390).expandedTo(sizeHint()).boundedTo(screen()->availableGeometry().size()));
 }
 
 void SoundPanel::attachEngine(Engine &engine) {
@@ -327,9 +461,18 @@ void SoundPanel::attachEngine(Engine &engine) {
     refreshDevices();
 }
 
+bool SoundPanel::stableVolume() const { return stableVolume_->isChecked(); }
+
+void SoundPanel::setStableVolume(bool enabled) { stableVolume_->setChecked(enabled); }
+
+bool SoundPanel::voiceBoost() const { return voiceBoost_->isChecked(); }
+
+void SoundPanel::setVoiceBoost(bool enabled) { voiceBoost_->setChecked(enabled); }
+
 void SoundPanel::selectTiming() {
     tabs_->setCurrentWidget(timing_);
     subDelay_->setFocus();
+    static_cast<QScrollArea *>(timing_)->ensureWidgetVisible(subDelay_);
 }
 
 void SoundPanel::applyPitch() {
@@ -338,7 +481,12 @@ void SoundPanel::applyPitch() {
 
 void SoundPanel::applyGain() {
     preamp_->setEnabled(ReplayGainMode(replay_->currentIndex()) != ReplayGainMode::Off);
+    engine_->setVolumeGain(volumeGain(item_));
     engine_->setReplayGain(gainFor(item_));
+}
+
+double SoundPanel::volumeGain(const MediaItem &item) const {
+    return item.kind == Kind::Song || item.kind == Kind::LocalAudio ? musicVolume_->value() / 100. : 1.;
 }
 
 double SoundPanel::gainFor(const MediaItem &item) const {
@@ -388,6 +536,8 @@ void SoundPanel::configureNext(Engine &next, const MediaItem &item) const {
     next.setSubtitleScale(subSize_->value());
     next.setPitch(std::exp2(pitch_->value() / 12.0));
     next.setEqualizer(equalizerGains());
+    next.setSoundEffects(stableVolume(), voiceBoost());
+    next.setVolumeGain(volumeGain(item));
     next.setReplayGain(gainFor(item));
     next.setSkipSilence(silence_->isChecked());
     next.setFade(crossfadeMs(), item.durationMs);
@@ -398,6 +548,24 @@ QVector<double> SoundPanel::equalizerGains() const {
     for (auto *band : bands_)
         gains.append(enableEq_->isChecked() ? band->value() : 0.);
     return gains;
+}
+
+void SoundPanel::applyPreset(EqualizerPreset preset) {
+    constexpr int boostDb = 4;
+    constexpr int bassLimitHz = 250;
+    constexpr int trebleStartHz = 4000;
+    {
+        const QScopedValueRollback<bool> guard(reading_, true);
+        enableEq_->setChecked(preset != EqualizerPreset::Flat);
+        for (qsizetype i = 0; i < bands_.size(); ++i) {
+            const auto hz = Engine::equalizerFrequencies[i];
+            const bool boost = (preset == EqualizerPreset::Bass && hz <= bassLimitHz) ||
+                               (preset == EqualizerPreset::Treble && hz >= trebleStartHz);
+            bands_[i]->setValue(boost ? boostDb : 0);
+        }
+    }
+    applyEq();
+    changed();
 }
 
 void SoundPanel::applyEq() {
@@ -480,6 +648,10 @@ void SoundPanel::readSettings() {
     pauseAtZero_->setChecked(store.setting("pauseAtZero", false).toBool());
     resumeOnRise_->setChecked(store.setting("resumeOnRise", false).toBool());
     resumeOnRise_->setEnabled(pauseAtZero_->isChecked());
+    const auto volume = QJsonValue::fromVariant(store.setting("musicPlaybackVolume")).toDouble(1.);
+    musicVolume_->setValue(qRound(qBound(0., volume, 1.) * 100));
+    setStableVolume(QJsonValue::fromVariant(store.setting("stableVolume")).toBool());
+    setVoiceBoost(QJsonValue::fromVariant(store.setting("voiceBoost")).toBool());
     const auto values = store.setting("playbackSound").toMap();
     pitch_->setValue(values.value("pitch", 0).toInt());
     subSize_->setValue(values.value("subtitleScale", 1.).toDouble());
@@ -497,6 +669,7 @@ void SoundPanel::readSettings() {
     preamp_->setValue(preset.value("preamp", 0.).toDouble());
     untagged_->setValue(preset.value("untagged", 0.).toDouble());
     reading_ = false;
+    engine_->setSoundEffects(stableVolume(), voiceBoost());
     engine_->setSkipSilence(silence_->isChecked());
     engine_->setSubtitleScale(subSize_->value());
     applyPitch();
@@ -514,17 +687,24 @@ void SoundPanel::writeSettings() {
                              {"replayGain", replay_->currentIndex()},
                              {"preamp", preamp_->value()},
                              {"untagged", untagged_->value()}};
-    auto values = preset;
-    if (previousDevice_ != "auto") {
-        app_.store().setSetting(outputKey(previousDevice_), preset);
-        values = app_.store().setting("playbackSound").toMap();
+    try {
+        auto values = preset;
+        if (previousDevice_ != "auto") {
+            app_.store().setSetting(outputKey(previousDevice_), preset);
+            values = app_.store().setting("playbackSound").toMap();
+        }
+        values.insert("pitch", pitch_->value());
+        values.insert("subtitleScale", subSize_->value());
+        values.insert("skipSilence", silence_->isChecked());
+        values.insert("transition", transition_->currentIndex());
+        values.insert("transitionSeconds", transitionSeconds_->value());
+        app_.store().setSetting("playbackSound", values);
+        app_.store().setSetting("musicPlaybackVolume", musicVolume_->value() / 100.);
+        app_.store().setSetting("stableVolume", stableVolume());
+        app_.store().setSetting("voiceBoost", voiceBoost());
+    } catch (const std::runtime_error &) {
+        app_.notice(tr("Could not save sound settings. Check available storage and file permissions."));
     }
-    values.insert("pitch", pitch_->value());
-    values.insert("subtitleScale", subSize_->value());
-    values.insert("skipSilence", silence_->isChecked());
-    values.insert("transition", transition_->currentIndex());
-    values.insert("transitionSeconds", transitionSeconds_->value());
-    app_.store().setSetting("playbackSound", values);
 }
 
 } // namespace videre

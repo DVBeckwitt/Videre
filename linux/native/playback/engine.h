@@ -6,6 +6,7 @@
 #include <QString>
 #include <QUrl>
 #include <QVector>
+#include <array>
 #include <memory>
 
 namespace videre {
@@ -39,6 +40,9 @@ class Engine final : public QObject {
     Q_OBJECT
 
 public:
+    static constexpr std::array<double, 10> equalizerFrequencies{
+        31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+
     explicit Engine(VideoSurface *surface, QObject *parent = nullptr);
     ~Engine() override;
     static void retireAudio(std::unique_ptr<Engine> retired);
@@ -56,10 +60,13 @@ public:
     void stop();
     void seek(qint64 ms);
     void setVolume(int percent);
+    void setVolumeGain(double linear);
+    [[nodiscard]] double effectiveVolume() const;
     void setSpeed(double factor);
     void setPitch(double factor);
     void setEqualizer(const QVector<double> &gains);
     void setSkipSilence(bool enabled);
+    void setSoundEffects(bool stableVolume, bool voiceBoost);
     void setReplayGain(double linear);
     void setFade(qint64 durationMs, qint64 lengthMs);
     void setAudioDevice(const QString &name);

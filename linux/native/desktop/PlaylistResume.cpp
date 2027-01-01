@@ -16,11 +16,11 @@ bool PlaylistPosition::matches(const MediaItem &item) const {
 }
 
 MediaItem withoutPlaybackContext(MediaItem item) {
+    if (item.extra.isEmpty())
+        return item;
     for (const auto key : {"watchedAt", "positionMs", "playedMs", "skipped", "musicPlays", "source",
-                           "playlistId", "playlistTitle", "playlistOccurrence"}) {
-        if (item.extra.contains(key))
-            item.extra.remove(key);
-    }
+                           "playlistId", "playlistTitle", "playlistOccurrence"})
+        item.extra.remove(QLatin1String(key));
     return item;
 }
 

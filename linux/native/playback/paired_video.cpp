@@ -1,4 +1,5 @@
 #include "paired_video.h"
+#include "core/seek_step.h"
 #include "core/sources.h"
 #include "engine.h"
 #include "performance.h"
@@ -59,6 +60,7 @@ PairedVideo::PairedVideo(App &app, QWidget *parent)
     });
     connect(surface_, &VideoSurface::clicked, &app_, &App::toggle);
     connect(surface_, &VideoSurface::seekPreviewChanged, this, &PairedVideo::seekPreviewChanged);
+    connect(surface_, &VideoSurface::seekStepRequested, this, [this](bool forward) { seekStep(app_, forward); });
     connect(surface_, &VideoSurface::seekRequested, this,
             [this](qint64 delta) { emit app_.seekRequested(app_.state().positionMs + delta); });
     connect(surface_, &VideoSurface::volumeRequested, this, [this](int delta) {
@@ -129,6 +131,7 @@ void PairedVideo::open() {
     running_ = song.status == PlaybackStatus::Playing;
     songSample_.start();
     surface_->setPlaying(running_);
+    surface_->setVolumeLevel(song.muted ? 0. : song.volume);
     surface_->setGestureContext(song.seekable && song.durationMs > 0, false, song.positionMs, song.durationMs);
     videoRate_ = 1;
     playing_ = ready_ = seekPending_ = false;
@@ -199,6 +202,7 @@ void PairedVideo::observe(const PlayerState &state) {
     if (state.casting || state.hasVideo || state.status == PlaybackStatus::Stopped ||
         state.status == PlaybackStatus::Error)
         return stop();
+    surface_->setVolumeLevel(state.muted ? 0. : state.volume);
     surface_->setGestureContext(state.seekable && state.durationMs > 0, false, state.positionMs, state.durationMs);
     const bool running = state.status == PlaybackStatus::Playing;
     if (songMs_ == state.positionMs && running_ == running && songRate_ == state.rate)

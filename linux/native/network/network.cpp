@@ -9,6 +9,8 @@
 #include "companions.h"
 #include "discovery_cache.h"
 #include "download_policy.h"
+#include "storyboard.h"
+#include "stream_audio.h"
 #include "streams.h"
 #include "transport.h"
 
@@ -27,6 +29,7 @@
 #include <QWidget>
 #include <QtConcurrentRun>
 #include <algorithm>
+#include <utility>
 
 namespace videre {
 
@@ -75,7 +78,84 @@ bool fromPublicListing(const Query &query) {
            !restrictedPlaybackOrigin(query.options);
 }
 
-QImage decodeThumbnail(const QByteArray &bytes, const QSize &wanted) {
+struct PlaybackStoryboard {
+    Storyboard board;
+    QUrl pattern;
+    std::weak_ptr<void> lease;
+
+    QUrl sheetUrl(int number) const {
+        auto url = pattern;
+        auto path = url.path();
+        path.replace("$M", QString::number(number));
+        url.setPath(path);
+        return url;
+    }
+};
+
+QUrl storyboardPattern(const QString &input, const QUrl &base, const QString &videoId) {
+    if (input.isEmpty() || input.size() > 8192 || input.contains('\\'))
+        return {};
+    const QUrl value(input, QUrl::StrictMode);
+    if (!value.isValid() || value.authority().contains('@') || value.hasFragment())
+        return {};
+    auto path = value.path(QUrl::FullyEncoded);
+    const auto prefix = base.path();
+    if (!value.authority().isEmpty()) {
+        const auto scheme = value.scheme().isEmpty() ? base.scheme() : value.scheme();
+        const int port = scheme == "https" ? 443 : 80;
+        static const QRegularExpression imageHost(R"(\A(i[0-9]?)\.ytimg\.com\z)");
+        const auto match = imageHost.match(value.host());
+        if (match.hasMatch() && (scheme == "https" || scheme == "http") && value.port(port) == port &&
+            path.startsWith("/sb/")) {
+            path.insert(4, match.captured(1) + '/');
+        } else if (scheme != base.scheme() || value.host() != base.host() ||
+                   value.port(port) != base.port(port)) {
+            return {};
+        }
+    } else if (value.scheme().isEmpty()) {
+        if (!path.startsWith('/'))
+            path.prepend('/');
+    } else {
+        return {};
+    }
+    if (!prefix.isEmpty() && path.startsWith(prefix + '/'))
+        path.remove(0, prefix.size());
+    static const QRegularExpression placeholder(R"(\$M|%24M)", QRegularExpression::CaseInsensitiveOption);
+    path.replace(placeholder, "$M");
+    static const QRegularExpression route(
+        R"(\A/sb/i[0-9]?/([A-Za-z0-9_-]{11})/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_$-]+\.(?:jpg|jpeg|webp|png)\z)");
+    const auto match = route.match(path);
+    if (!match.hasMatch() || match.captured(1) != videoId || path.count('$') != path.count("$M") ||
+        path.count('$') > 1)
+        return {};
+    auto result = base;
+    result.setPath(prefix + path);
+    result.setQuery(value.query(QUrl::FullyEncoded), QUrl::StrictMode);
+    return result;
+}
+
+PlaybackStoryboard selectStoryboard(const QJsonArray &levels, const Instance &instance, const Source &source) {
+    PlaybackStoryboard selected;
+    constexpr int targetWidth = 160;
+    for (const auto &entry : levels) {
+        const auto data = entry.toObject();
+        const auto board = Storyboard::fromJson(data);
+        if (!board.count)
+            continue;
+        const int best = selected.board.width;
+        if (best >= targetWidth ? (board.width < targetWidth || board.width >= best) : board.width <= best)
+            continue;
+        const auto pattern = storyboardPattern(data.value("templateUrl").toString(), instance.url,
+                                               source.item.id);
+        if (pattern.isEmpty() ||
+            (board.sheets > 1 && board.count > board.columns * board.rows && !pattern.path().contains("$M")))
+            continue;
+        selected = {board, pattern, source.lease};
+    }
+    return selected;
+}
+
+QImage decodeThumbnail(const QByteArray &bytes, const QSize &wanted, const QSize &minimum) {
     QBuffer buffer;
     buffer.setData(bytes);
     if (!buffer.open(QIODevice::ReadOnly))
@@ -88,6 +168,14 @@ QImage decodeThumbnail(const QByteArray &bytes, const QSize &wanted) {
     constexpr int maxPixels = 16 * 1024 * 1024;
     if (size.isEmpty() || qint64(size.width()) * size.height() > maxPixels)
         return {};
+    if (!minimum.isEmpty()) {
+        if (size != wanted && size != minimum)
+            return {};
+        auto image = reader.read();
+        if (image.depth() > 32)
+            image = std::move(image).convertToFormat(QImage::Format_ARGB32);
+        return image;
+    }
     auto target = wanted.isEmpty() ? QSize(320, 320) : wanted.boundedTo({1024, 1024});
     if (size.width() > target.width() || size.height() > target.height())
         reader.setScaledSize(size.scaled(target, Qt::KeepAspectRatio));
@@ -104,6 +192,9 @@ struct Job {
     std::shared_ptr<Source> downloadSource;
     bool publicDetails = false;
     quint64 discoveryEpoch = 0;
+    quint64 rankingEpoch = 0;
+    quint64 storyboardEpoch = 0;
+    quint64 relatedEpoch = 0;
     bool offlineAllowed = true;
     bool cacheSuperseded = false;
     bool audioOnly = false;
@@ -115,6 +206,19 @@ struct Job {
         return download && audioOnly && item.extra.contains("downloadSponsorCategories");
     }
 };
+
+struct RelatedLookup {
+    quint64 id = 0;
+    std::weak_ptr<void> lease;
+    QUrl url;
+};
+
+QUrl metadataUrl(const Instance &instance, const QUrl &relative) {
+    auto url = instance.url;
+    url.setPath(url.path() + relative.path());
+    url.setQuery(relative.query(QUrl::FullyEncoded), QUrl::StrictMode);
+    return url;
+}
 
 struct Artwork {
     quint64 id;
@@ -138,6 +242,12 @@ class Network final : public QObject {
         imageWorkers.setMaxThreadCount(qMin(2, qMax(1, QThread::idealThreadCount())));
         installAccountActions(app, accounts);
         connect(&app, &App::stateChanged, this, &Network::playbackChanged);
+        connect(&app, &App::stopRequested, this, &Network::cancelRelated);
+        connect(&app, &App::stopRequested, this, &Network::resetPreviews);
+        connect(&app, &App::accountSessionChanged, this, &Network::resetPreviews);
+        connect(&accounts, &Accounts::accessChanged, this, &Network::resetPreviews);
+        connect(&accounts, &Accounts::sessionChanged, this, &Network::resetRelated);
+        connect(&accounts, &Accounts::accessChanged, this, &Network::resetRelated);
         connect(
             &accounts, &Accounts::accessChanged, this,
             [this] {
@@ -151,10 +261,17 @@ class Network final : public QObject {
             Qt::QueuedConnection);
         connect(&accounts, &Accounts::warning, &app, &App::notice);
         connect(&app.store(), &Store::profileAboutToChange, &transport, &Transport::reset);
+        connect(&app.store(), &Store::historyErased, this, [this](const QString &videoId) {
+            if (videoId.isEmpty() || videoId == this->app.source().item.id)
+                cancelRelated();
+        });
         connect(&accounts, &Accounts::changed, this, &Network::reset);
         connect(&accounts, &Accounts::discoveryCleared, this, [this] { ++discoveryEpoch; });
         connect(&accounts, &Accounts::sessionChanged, this, [this] { ++discoveryEpoch; });
         connect(&app.store(), &Store::collectionChanged, this, [this](const QString &collection) {
+            if ((collection == "history" || collection == "playbackQueue") && related.id &&
+                related.url.isEmpty() && !this->app.canSupplyRelated())
+                cancelRelated();
             if (collection != "subscriptions" || !discoveryCacheEnabled(this->app.store()))
                 return;
             ++discoveryEpoch;
@@ -163,6 +280,13 @@ class Network final : public QObject {
         });
         connect(&accounts, &Accounts::sessionChanged, &app, &App::accountSessionChanged);
         connect(&app.store(), &Store::settingChanged, this, [this](const QString &key) {
+            if (key == "incognito" || key == "rememberHistory" || key == "recommendations" ||
+                key == "showRelated")
+                resetRelated();
+            if (key == "incognito")
+                resetPreviews();
+            else if (key == "showThumbnails")
+                clearStoryboard();
             if (key == "discoveryCache" || key == "incognito")
                 ++discoveryEpoch;
             if (key != "sponsorBlock" && key != "sponsorBlockPolicies" && key != "incognito" &&
@@ -212,6 +336,7 @@ class Network final : public QObject {
                     job.item = item;
                     preserveOrigin(job.item, item);
                     job.resolving = true;
+                    job.storyboardEpoch = storyboardEpoch;
                     job.audioOnly = audioOnly;
                     job.download = download;
                     if (job.wantsEditedAudio() && !download_policy::eligible(job.item))
@@ -226,10 +351,13 @@ class Network final : public QObject {
                 });
         connect(&app, &App::imageRequested, this, [this](quint64 id, const MediaItem &item, QSize size) {
             artwork.insert(id);
+            if (item.thumbnail.scheme() == "videre-storyboard")
+                return fetchSheet(id, item, size);
             fetchArtwork({id, item.thumbnail, size, item.instanceId});
         });
         connect(&app, &App::cancelRequested, this, [this](quint64 id) {
             jobs.remove(id);
+            sheets.remove(id);
             artwork.remove(id);
             transport.cancel(id);
         });
@@ -237,7 +365,106 @@ class Network final : public QObject {
     }
 
   private:
+    void cancelRelated() {
+        if (related.id)
+            transport.cancel(related.id);
+        related = {};
+    }
+
+    void resetRelated() {
+        cancelRelated();
+        relatedInstances.clear();
+        ++relatedEpoch;
+    }
+
+    bool relatedEnabled() const {
+        const auto &store = app.store();
+        return !QJsonValue::fromVariant(store.setting("incognito", false)).toBool(true) &&
+               QJsonValue::fromVariant(store.setting("rememberHistory", true)).toBool() &&
+               QJsonValue::fromVariant(store.setting("recommendations", true)).toBool() &&
+               QJsonValue::fromVariant(store.setting("showRelated", true)).toBool();
+    }
+
+    static bool publicRecording(const QJsonObject &data) {
+        return data.value("isListed").toBool() && !restrictedPlaybackOrigin(data) &&
+               (!data.contains("liveNow") || !data.value("liveNow").toBool(true)) &&
+               (!data.contains("isUpcoming") || !data.value("isUpcoming").toBool(true));
+    }
+
+    QUrl relatedRetryUrl(const Job &job, const Instance &instance, const QJsonObject &data,
+                          const Result &result) {
+        if (job.relatedEpoch != relatedEpoch || job.query.type != QueryType::Video || job.download ||
+            job.audioOnly || musicQuery(job.query) || result.extra.value("restricted").toBool())
+            return {};
+        if (!job.publicDetails && (!job.resolving || job.item.kind != Kind::Video || !job.item.isPublic ||
+                                   job.item.live || restrictedPlaybackOrigin(job.item)))
+            return {};
+        if (!publicRecording(data) || !anonymous(instance))
+            return {};
+        if (relatedInstances.contains(instance.id)) {
+            if (job.resolving && !data.contains("recommendedVideos"))
+                return metadataUrl(instance, job.plan.relative);
+        } else if (result.items.size() > 1 && relatedEnabled() &&
+                   std::any_of(result.items.cbegin() + 1, result.items.cend(),
+                               [](const MediaItem &entry) { return entry.isPublic; })) {
+            relatedInstances.insert(instance.id);
+        }
+        return {};
+    }
+
+    void requestRelated() {
+        const auto &source = app.source();
+        const auto instance = accounts.instance(source.instanceId);
+        if (!app.canSupplyRelated() || !relatedEnabled() || instance.id != source.instanceId ||
+            !anonymous(instance) || !relatedInstances.remove(instance.id))
+            return cancelRelated();
+        Query query;
+        query.type = QueryType::Video;
+        query.id = source.item.id;
+        auto url = std::exchange(related.url, QUrl{});
+        QUrlQuery params(url);
+        params.addQueryItem("fields", "videoId,title,isListed,isPublic,isPrivate,private,isUnlisted,"
+                                      "membersOnly,isMembersOnly,paid,premium,privacy,visibility,"
+                                      "authenticated,liveNow,isUpcoming,error,errorCode,recommendedVideos");
+        url.setQuery(params);
+        transport.get(related.id, metadata, instance, url, {}, false, false, Transport::idleMs,
+                      [this, query, instance](quint64 id, const Response &response) {
+                          if (related.id != id)
+                              return;
+                          const auto lease = related.lease.lock();
+                          related = {};
+                          if (!response.error.isEmpty() || !lease || lease != app.source().lease ||
+                              !app.canSupplyRelated() || !anonymous(instance))
+                              return;
+                          const auto &data = response.json();
+                          if (!publicRecording(data.object()))
+                              return;
+                          auto result = catalog::parse(query, instance, data);
+                          if (!result.error.isEmpty() || result.items.size() < 2 ||
+                              result.extra.value("restricted").toBool())
+                              return;
+                          result.items.removeFirst();
+                          const auto source = app.source();
+                          app.supplyRelated(source, result.items);
+                      });
+    }
+
+    void updateRelated(PlaybackStatus status) {
+        if (!related.id)
+            return;
+        if (status == PlaybackStatus::Error || status == PlaybackStatus::Stopped ||
+            !app.source().lease || related.lease.lock() != app.source().lease)
+            return cancelRelated();
+        if (status == PlaybackStatus::Playing && !related.url.isEmpty())
+            requestRelated();
+    }
+
     void playbackChanged(const PlayerState &state) {
+        if (!storyboard.pattern.isEmpty() &&
+            (state.status == PlaybackStatus::Stopped || state.status == PlaybackStatus::Error ||
+             !app.source().lease || storyboard.lease.lock() != app.source().lease))
+            clearStoryboard();
+        updateRelated(state.status);
         if (state.status != PlaybackStatus::Error || !app.source().lease)
             return;
         const std::weak_ptr<void> failed = app.source().lease;
@@ -258,6 +485,8 @@ class Network final : public QObject {
     }
 
     void reset() {
+        resetPreviews();
+        resetRelated();
         ++discoveryEpoch;
         transport.cancelAll();
         streams.invalidate();
@@ -331,6 +560,7 @@ class Network final : public QObject {
     }
 
     void enqueue(quint64 id, Job job) {
+        job.relatedEpoch = relatedEpoch;
         if (!job.resolving && discoveryRequested(job.query))
             job.discoveryEpoch = discoveryEpoch;
         job.budget.setRemainingTime(requestBudgetMs, Qt::PreciseTimer);
@@ -378,6 +608,9 @@ class Network final : public QObject {
                 job.routes = accounts.routes(music, approved);
             }
             if (!job.download && job.routes.size() > 2 && accounts.ranked(music)) {
+                if (!job.resolving && !preview && (publicFeed(query) || job.publicDetails) &&
+                    !app.store().setting("incognito", false).toBool())
+                    job.rankingEpoch = discoveryEpoch;
                 std::stable_sort(job.routes.begin() + 1, job.routes.end(),
                                  [this, music](const Instance &a, const Instance &b) {
                                      return performance.value({music, a.id}, Transport::idleMs) <
@@ -450,7 +683,7 @@ class Network final : public QObject {
                 else if (!response.error.isEmpty())
                     result.error = response.error;
                 else
-                    result = catalog::parse(job.query, {}, QJsonDocument::fromJson(response.body));
+                    result = catalog::parse(job.query, {}, response.json());
                 if (!job.downloadSource) {
                     emit app.queryFinished(token, result);
                     return;
@@ -490,9 +723,7 @@ class Network final : public QObject {
             return fail(id, tr("Enter a NerdVPN API key in Instances and accounts."));
         if (!client)
             return fail(id, tr("Sign in to this instance to view your account."));
-        auto url = instance.url;
-        url.setPath(url.path() + plan.relative.path());
-        url.setQuery(plan.relative.query(QUrl::FullyEncoded), QUrl::StrictMode);
+        const auto url = metadataUrl(instance, plan.relative);
         // A silent primary must leave part of the same startup budget for every approved backup.
         const auto timeout = qMax<qint64>(1, remaining / (job.routes.size() - job.index));
         transport.get(
@@ -539,7 +770,7 @@ class Network final : public QObject {
             discardPage(job);
         if (job.budget.hasExpired())
             return fail(id, tr("The instance took too long to respond."));
-        const auto data = QJsonDocument::fromJson(response.body);
+        const auto &data = response.json();
         if (data.isNull()) {
             if (canSave && response.discoveryExpiry)
                 discardPage(job);
@@ -564,12 +795,15 @@ class Network final : public QObject {
                 return fail(id, result.error);
             return advance(id, job, result.error);
         }
+        const auto retryUrl = relatedRetryUrl(job, instance, data.object(), result);
         if (!job.resolving) {
             if (!result.items.isEmpty() && result.items.first().id == job.query.id) {
                 if (job.publicDetails && !restricted)
                     result.items.first().isPublic = true;
                 preserveOrigin(result.items.first(), job.query.options);
             }
+            if (!restricted && !result.items.isEmpty() && result.items.first().isPublic)
+                recordPerformance(job, response.elapsedMs);
             jobs.erase(it);
             emit app.queryFinished(id, result);
             return;
@@ -603,6 +837,12 @@ class Network final : public QObject {
         auto quality = accounts.playbackQuality();
         if (job.download && job.audioOnly)
             quality.downloadAudioKbps = job.item.extra.value("downloadAudioKbps").toInt();
+        const bool observeAudio = !job.download && !job.audioOnly && !restricted &&
+                                  job.storyboardEpoch == storyboardEpoch && download_policy::eligible(job.item) &&
+                                  publicRecording(data.object()) &&
+                                  !QJsonValue::fromVariant(app.store().setting("incognito", false)).toBool(true) &&
+                                  anonymous(instance);
+        streams.setAudioObserver(observeAudio ? audioObserver : nullptr);
         auto source = streams.resolve(data.object(), item, instance, &media, accounts.headers(instance),
                                       job.audioOnly, job.download, quality);
         if (!source.error.isEmpty()) {
@@ -646,15 +886,43 @@ class Network final : public QObject {
                                  {"requireValidSegments", true}};
             return sponsorSegments(id, job);
         }
-        if (!job.download)
-            performance.insert({musicQuery(job.query), instance.id}, response.elapsedMs);
+        recordPerformance(job, response.elapsedMs);
+        const auto epoch = job.relatedEpoch;
+        const auto previewEpoch = job.storyboardEpoch;
+        PlaybackStoryboard preview;
+        if (!job.download && !job.audioOnly && !restricted && previewEpoch == storyboardEpoch &&
+            data.object().contains("storyboards") && job.item.kind == Kind::Video &&
+            download_policy::eligible(job.item) && publicRecording(data.object()) &&
+            anonymous(instance) && thumbnailsEnabled()) {
+            preview = selectStoryboard(data.object().value("storyboards").toArray(), instance, source);
+            if (preview.board.count)
+                source.extra.insert("storyboard", preview.board.toJson());
+        }
         jobs.erase(it);
+        const QPointer<Network> current(this);
         emit app.resolved(id, source);
+        if (current && preview.board.count && previewEpoch == storyboardEpoch && source.lease &&
+            source.lease == app.source().lease)
+            storyboard = std::move(preview);
+        if (current && !retryUrl.isEmpty() && epoch == relatedEpoch && source.lease &&
+            source.lease == app.source().lease) {
+            related = {id, source.lease, retryUrl};
+            updateRelated(app.state().status);
+        }
+    }
+
+    void recordPerformance(const Job &job, qint64 elapsedMs) {
+        if (job.download)
+            return;
+        const bool music = musicQuery(job.query);
+        const auto &instance = job.routes.at(job.index);
+        if (!job.resolving && (job.index == 0 || job.rankingEpoch != discoveryEpoch || !anonymous(instance)))
+            return;
+        performance.insert({music, instance.id}, elapsedMs);
     }
 
     void advance(quint64 id, Job &job, const QString &message) {
-        if (job.resolving && !job.download)
-            performance.insert({musicQuery(job.query), job.routes.at(job.index).id}, Transport::deadlineMs);
+        recordPerformance(job, Transport::deadlineMs);
         if (++job.index >= job.routes.size())
             return fail(id, message);
         request(id, job);
@@ -677,6 +945,54 @@ class Network final : public QObject {
         }
     }
 
+    bool thumbnailsEnabled() const {
+        return QJsonValue::fromVariant(app.store().setting("showThumbnails", true)).toBool() &&
+               !QJsonValue::fromVariant(app.store().setting("incognito", false)).toBool(true);
+    }
+
+    void resetPreviews() {
+        audioObserver->reset();
+        clearStoryboard();
+    }
+
+    void clearStoryboard() {
+        ++storyboardEpoch;
+        if (storyboard.pattern.isEmpty())
+            return;
+        storyboard = {};
+        const auto pending = std::exchange(sheets, {});
+        decoding.removeIf([](auto it) { return it.key().second.first.scheme() == "videre-storyboard"; });
+        for (auto id : pending) {
+            transport.cancel(id);
+            if (artwork.remove(id))
+                emit app.imageReady(id, {});
+        }
+    }
+
+    void fetchSheet(quint64 id, const MediaItem &item, const QSize &size) {
+        const auto &source = app.source();
+        const auto &board = storyboard.board;
+        const auto instance = accounts.instance(item.instanceId);
+        bool ok = false;
+        const int page = item.thumbnail.path().mid(1).toInt(&ok);
+        if (!ok || page < 0 || !board.count || page >= board.sheets ||
+            page > (board.count - 1) / (board.columns * board.rows) ||
+            item.thumbnail != Storyboard::sheetRequest(page) || size != board.sheetSize() ||
+            item.kind != Kind::Video || !download_policy::eligible(item) || item.id != source.item.id ||
+            item.instanceId.isEmpty() || instance.id != source.instanceId || item.instanceId != instance.id ||
+            !source.lease || storyboard.lease.lock() != source.lease || !anonymous(instance) ||
+            !thumbnailsEnabled()) {
+            artwork.remove(id);
+            emit app.imageReady(id, {});
+            return;
+        }
+        const int remaining = board.count - page * board.columns * board.rows;
+        const int usedRows = std::min(board.rows, 1 + (remaining - 1) / board.columns);
+        sheets.insert(id);
+        requestImage({id, item.thumbnail, size, instance.id}, instance, storyboard.sheetUrl(page),
+                     {size.width(), usedRows * board.height});
+    }
+
     void fetchArtwork(const Artwork &picture) {
         const auto instance = accounts.instance(picture.account);
         const auto id = picture.id;
@@ -686,6 +1002,11 @@ class Network final : public QObject {
             emit app.imageReady(id, {});
             return;
         }
+        requestImage(picture, instance, picture.url, {});
+    }
+
+    void requestImage(const Artwork &picture, const Instance &instance, const QUrl &url, QSize minimum) {
+        const auto id = picture.id;
         const CacheKey key{instance.id, {picture.url, picture.size}};
         if (const auto *hit = thumbnails.object(key)) {
             const auto image = *hit;
@@ -697,9 +1018,11 @@ class Network final : public QObject {
             found->consumers.append(id);
             return;
         }
-        transport.get(id, images, instance, picture.url, accounts.headers(instance), false, true,
-                      Transport::deadlineMs, [this, key](quint64 id, const Response &response) {
+        const auto headers = minimum.isEmpty() ? accounts.headers(instance) : Headers{};
+        transport.get(id, images, instance, url, headers, false, true,
+                      Transport::deadlineMs, [this, key, minimum](quint64 id, const Response &response) {
                           if (!response.error.isEmpty() || response.body.isEmpty()) {
+                              sheets.remove(id);
                               artwork.remove(id);
                               emit app.imageReady(id, {});
                               return;
@@ -710,28 +1033,36 @@ class Network final : public QObject {
                           }
                           auto *watcher = new QFutureWatcher<QImage>(this);
                           decoding.insert(key, {watcher, {id}});
-                          connect(watcher, &QFutureWatcher<QImage>::finished, this, [this, watcher, key] {
+                          connect(watcher, &QFutureWatcher<QImage>::finished, this, [this, watcher, key, minimum] {
                               watcher->deleteLater();
                               if (decoding.value(key).watcher != watcher)
                                   return;
                               const auto consumers = decoding.take(key).consumers;
                               const auto image = watcher->result();
-                              if (!image.isNull())
+                              if (minimum.isEmpty() && !image.isNull())
                                   thumbnails.insert(key, new QImage(image), image.sizeInBytes());
                               for (auto token : consumers) {
+                                  sheets.remove(token);
                                   if (artwork.remove(token))
                                       emit app.imageReady(token, image);
                               }
                           });
                           watcher->setFuture(QtConcurrent::run(&imageWorkers, decodeThumbnail, response.body,
-                                                               key.second.second));
+                                                               key.second.second, minimum));
                       });
     }
 
     App &app;
+    StreamAudio *audioObserver = new StreamAudio(&app);
     Accounts accounts;
     DiscoveryCache discovery{app.store()};
     quint64 discoveryEpoch = 1;
+    quint64 relatedEpoch = 1;
+    QSet<QString> relatedInstances;
+    RelatedLookup related;
+    PlaybackStoryboard storyboard;
+    quint64 storyboardEpoch = 1;
+    QSet<quint64> sheets;
     const int requestBudgetMs;
     QNetworkAccessManager metadata;
     QPointer<QNetworkAccessManager> sponsorClient;

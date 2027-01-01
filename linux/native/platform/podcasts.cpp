@@ -1,6 +1,7 @@
 #include "podcasts.h"
 #include "core/app.h"
 #include "core/sources.h"
+#include "desktop/TouchScroll.h"
 #include "desktop_services.h"
 #include "podcast_request.h"
 #include "podcast_store.h"
@@ -27,6 +28,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScroller>
 #include <QSplitter>
 #include <QTimer>
 #include <QUrlQuery>
@@ -48,22 +50,24 @@ QString timeLabel(qint64 seconds) {
 }
 
 class PodcastsPage final : public QWidget {
+    Q_OBJECT
+
 public:
     PodcastsPage(App &app, QWidget *parent, std::function<void(const QString &)> disableDownloads)
         : QWidget(parent), app_(app), store_(app.store()), disableDownloads_(std::move(disableDownloads)) {
         setObjectName("podcastsPage");
         auto *layout = new QVBoxLayout(this);
         auto *bar = new QHBoxLayout;
-        auto *title = new QLabel(tr("Podcasts"));
-        title->setObjectName("pageTitle");
-        QFont titleFont = title->font();
+        title_ = new QLabel(tr("Podcasts"));
+        title_->setObjectName("pageTitle");
+        QFont titleFont = title_->font();
         titleFont.setBold(true);
         if (titleFont.pointSizeF() > 0)
             titleFont.setPointSizeF(titleFont.pointSizeF() * 1.5);
         else if (titleFont.pixelSize() > 0)
             titleFont.setPixelSize(qRound(titleFont.pixelSize() * 1.5));
-        title->setFont(titleFont);
-        bar->addWidget(title);
+        title_->setFont(titleFont);
+        bar->addWidget(title_);
         bar->addStretch();
         add_ = new QPushButton(tr("Add feed"));
         add_->setObjectName("addPodcast");
@@ -79,6 +83,7 @@ public:
         connect(notifications_, &QAction::triggered, this,
                 [this](bool on) { store_.setSetting("podcastNotifications", on); });
         auto *manage = new QPushButton(tr("Manage"));
+        manage->setObjectName("managePodcasts");
         manage->setMenu(menu);
         bar->addWidget(manage);
         cancel_ = new QPushButton(tr("Cancel"));
@@ -94,17 +99,47 @@ public:
         });
         layout->addLayout(bar);
         status_ = new QLabel;
+        status_->setObjectName("podcastStatus");
         status_->setWordWrap(true);
         status_->setTextFormat(Qt::PlainText);
         layout->addWidget(status_);
 
-        auto *splitter = new QSplitter;
-        splitter->setChildrenCollapsible(false);
+        empty_ = new QWidget;
+        empty_->setObjectName("podcastEmpty");
+        auto *welcome = new QVBoxLayout(empty_);
+        welcome->addStretch();
+        auto *heading = new QLabel(tr("Follow your first show"));
+        heading->setFont(titleFont);
+        heading->setAlignment(Qt::AlignCenter);
+        welcome->addWidget(heading);
+        auto *help = new QLabel(tr("Choose Add feed to paste a publisher’s RSS or Atom link "
+                                   "with playable audio or video."));
+        help->setObjectName("muted");
+        help->setWordWrap(true);
+        help->setAlignment(Qt::AlignCenter);
+        welcome->addWidget(help);
+        auto *shortcuts = new QHBoxLayout;
+        shortcuts->addStretch();
+        for (auto *action : {searchAction_, importAction_}) {
+            auto *button = new QPushButton(action->text());
+            connect(button, &QPushButton::clicked, action, &QAction::trigger);
+            connect(action, &QAction::enabledChanged, button, &QPushButton::setEnabled);
+            shortcuts->addWidget(button);
+        }
+        shortcuts->addStretch();
+        welcome->addLayout(shortcuts);
+        welcome->addStretch();
+        layout->addWidget(empty_, 1);
+
+        splitter_ = new QSplitter;
+        splitter_->setChildrenCollapsible(false);
         showsList_ = new QListWidget;
+        showsList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        enableTouchScroll(showsList_);
         showsList_->setObjectName("podcastShows");
         showsList_->setAccessibleName(tr("Subscribed podcasts"));
         showsList_->setSpacing(3);
-        splitter->addWidget(showsList_);
+        splitter_->addWidget(showsList_);
         auto *detail = new QWidget;
         auto *pane = new QVBoxLayout(detail);
         pane->setContentsMargins(0, 0, 0, 0);
@@ -143,6 +178,7 @@ public:
         showActions->addWidget(frequency_);
         showActions->addStretch();
         unsubscribe_ = new QPushButton(tr("Unsubscribe"));
+        unsubscribe_->setObjectName("unsubscribePodcast");
         showActions->addWidget(unsubscribe_);
         connect(unsubscribe_, &QPushButton::clicked, this, [this] { unsubscribe(); });
         pane->addLayout(showActions);
@@ -170,12 +206,15 @@ public:
         search_->setAccessibleName(tr("Filter episodes"));
         pane->addWidget(search_);
         episodesList_ = new QListWidget;
+        episodesList_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        enableTouchScroll(episodesList_);
         episodesList_->setObjectName("podcastEpisodes");
         episodesList_->setAccessibleName(tr("Episodes"));
         episodesList_->setUniformItemSizes(true);
         episodesList_->setSpacing(2);
         pane->addWidget(episodesList_, 3);
         notes_ = new QPlainTextEdit;
+        enableTouchScroll(notes_);
         notes_->setReadOnly(true);
         notes_->setAccessibleName(tr("Episode notes"));
         pane->addWidget(notes_, 1);
@@ -190,10 +229,10 @@ public:
         for (auto *button : {play_, queue_, download_, transcript_})
             actions->addWidget(button);
         pane->addLayout(actions);
-        splitter->addWidget(detail);
-        splitter->setStretchFactor(1, 1);
-        splitter->setSizes({240, 600});
-        layout->addWidget(splitter);
+        splitter_->addWidget(detail);
+        splitter_->setStretchFactor(1, 1);
+        splitter_->setSizes({240, 600});
+        layout->addWidget(splitter_, 1);
         connect(showsList_, &QListWidget::currentRowChanged, this, [this] {
             QSignalBlocker block(search_);
             search_->clear();
@@ -201,7 +240,10 @@ public:
         });
         connect(episodesList_, &QListWidget::currentRowChanged, this, [this] { selectEpisode(); });
         connect(search_, &QLineEdit::textChanged, this, [this] { filter(); });
-        connect(episodesList_, &QListWidget::itemActivated, this, [this] { play(false); });
+        connect(episodesList_, &QListWidget::itemActivated, this, [this] {
+            if (QScroller::scroller(episodesList_->viewport())->state() == QScroller::Inactive)
+                play(false);
+        });
         connect(play_, &QPushButton::clicked, this, [this] { play(false); });
         connect(queue_, &QPushButton::clicked, this, [this] { play(true); });
         connect(download_, &QPushButton::clicked, this, [this] {
@@ -250,6 +292,10 @@ public:
         openProfile();
     }
 
+    Q_INVOKABLE void setSubscriptionsView(bool enabled) {
+        title_->setText(enabled ? tr("RSS feeds") : tr("Podcasts"));
+    }
+
 protected:
     void showEvent(QShowEvent *event) override {
         QWidget::showEvent(event);
@@ -282,8 +328,9 @@ private:
     void reload(QUrl selected = {}) {
         if (!cache_)
             return;
-        if (selected.isEmpty() && currentShow())
-            selected = currentShow()->url;
+        const auto previous = currentShow() ? currentShow()->url : QUrl();
+        if (selected.isEmpty())
+            selected = previous;
         int row = 0;
         {
             QSignalBlocker block(showsList_);
@@ -299,8 +346,12 @@ private:
         }
         if (!cache_->ready())
             status_->setText(tr("Could not open this profile’s podcast library."));
-        else if (shows_.isEmpty() && status_->text().isEmpty())
-            status_->setText(tr("Add an RSS or Atom feed, or use Manage to find a show or import OPML."));
+        empty_->setVisible(shows_.isEmpty());
+        splitter_->setVisible(!shows_.isEmpty());
+        if (!currentShow() || currentShow()->url != previous) {
+            const QSignalBlocker block(search_);
+            search_->clear();
+        }
         selectShow();
         schedule();
     }
@@ -327,8 +378,9 @@ private:
                 episodesList_->addItem(item.title + "\n" + info.join("  ·  "));
             }
             episodesList_->setCurrentRow(row);
+            filter();
         }
-        filter();
+        selectEpisode();
         setBusy();
     }
 
@@ -345,7 +397,6 @@ private:
         }
         if (!episodesList_->currentItem() || episodesList_->currentItem()->isHidden())
             episodesList_->setCurrentRow(first);
-        selectEpisode();
     }
 
     std::optional<MediaItem> playbackItem() const {
@@ -490,6 +541,8 @@ private:
             else if (!failed_)
                 status_->setText(saved_ == 1 ? tr("Podcast updated.") : tr("Updated %1 feeds.").arg(saved_));
             reload(target_);
+            if (!target_.isEmpty() && saved_ == 1 && !scheduleFailed_ && episodes_.isEmpty())
+                status_->setText(tr("Feed saved. This show has no playable audio or video episodes yet."));
             return;
         }
         const auto item = pending_.constFirst();
@@ -565,22 +618,40 @@ private:
     }
 
     void addShow() {
-        QInputDialog dialog(this);
+        QDialog dialog(this);
         protect(dialog);
-        dialog.setWindowTitle(tr("Add a podcast"));
-        dialog.setLabelText(tr("Publisher RSS or Atom feed URL"));
-        dialog.setTextValue(QString());
-        dialog.setOkButtonText(tr("Subscribe"));
-        dialog.resize(480, dialog.sizeHint().height());
-        if (!dialog.exec())
-            return;
+        dialog.setWindowTitle(tr("Add feed"));
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *label = new QLabel(tr("Publisher RSS or Atom feed URL"));
+        auto *address = new QLineEdit;
+        label->setBuddy(address);
+        layout->addWidget(label);
+        layout->addWidget(address);
+        auto *error = new QLabel;
+        error->setObjectName("feedError");
+        error->setWordWrap(true);
+        error->hide();
+        layout->addWidget(error);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Ok)->setText(tr("Subscribe"));
+        layout->addWidget(buttons);
         Subscription item;
-        item.url = publisherUrl(QUrl(dialog.textValue().trimmed(), QUrl::StrictMode));
-        if (item.url.isEmpty()) {
-            status_->setText(tr("Enter an HTTP or HTTPS publisher feed without login credentials."));
-            return;
-        }
-        start({item});
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            item.url = publisherUrl(QUrl(address->text().trimmed(), QUrl::StrictMode));
+            if (item.url.isEmpty()) {
+                error->setText(tr("Enter an HTTP or HTTPS publisher link without login details or a #fragment. "
+                                  "Google, YouTube and FeedBurner links are unsupported."));
+                error->show();
+                address->setFocus();
+                return;
+            }
+            dialog.accept();
+        });
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        connect(address, &QLineEdit::textChanged, error, &QLabel::hide);
+        dialog.resize(480, dialog.sizeHint().height());
+        if (dialog.exec())
+            start({item});
     }
 
     void unsubscribe() {
@@ -838,7 +909,9 @@ private:
     bool scheduleFailed_ = false;
     QPushButton *add_, *cancel_, *refresh_, *unsubscribe_, *play_, *queue_, *download_, *transcript_;
     QAction *importAction_, *searchAction_, *refreshAll_, *notifications_;
-    QLabel *status_;
+    QLabel *title_, *status_;
+    QWidget *empty_;
+    QSplitter *splitter_;
     QLineEdit *search_;
     QComboBox *frequency_;
     QCheckBox *downloadLatest_;
@@ -853,3 +926,5 @@ QWidget *createPodcastsPage(App &app, QWidget *parent, std::function<void(const 
 }
 
 }
+
+#include "podcasts.moc"

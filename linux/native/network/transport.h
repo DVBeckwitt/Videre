@@ -3,9 +3,11 @@
 #include "core/models.h"
 
 #include <QDeadlineTimer>
+#include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QPointer>
 #include <functional>
+#include <optional>
 
 namespace videre {
 
@@ -19,6 +21,15 @@ struct Response {
     bool refused = false;
     quint64 discoveryEpoch = 0;
     qint64 discoveryExpiry = 0;
+
+    const QJsonDocument &json() const {
+        if (!document)
+            document = QJsonDocument::fromJson(body);
+        return *document;
+    }
+
+  private:
+    mutable std::optional<QJsonDocument> document;
 };
 
 class Transport final : public QObject {

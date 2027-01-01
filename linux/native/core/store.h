@@ -36,6 +36,8 @@ public:
     void save(const QString &collection, const MediaItem &item);
     void remove(const QString &collection, const MediaItem &item);
     void replace(const QString &collection, const Items &items);
+    enum class PlaylistMove { Up, Down };
+    void movePlaylistItem(const QString &bucket, const MediaItem &item, PlaylistMove direction);
     qsizetype savePlaybackQueue(const Items &items, int selected, qsizetype unchangedPrefix,
                                 qsizetype changedEnd = -1);
     bool replaceCollections(const QString &expectedProfile, const QMap<QString, Items> &collections,

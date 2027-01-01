@@ -1,6 +1,7 @@
 #pragma once
 
-#include <QScrollArea>
+#include <QStringList>
+#include <QWidget>
 
 class QLineEdit;
 
@@ -8,11 +9,13 @@ namespace videre {
 
 class App;
 
-class Settings final : public QScrollArea {
+class Settings final : public QWidget {
     Q_OBJECT
 public:
     explicit Settings(App &app, QWidget *parent = nullptr);
     void focusSearch();
+    static QStringList defaultHomeSections() { return {"topics", "subscriptions"}; }
+    static void customizeHome(App &app, QWidget *parent);
 
 signals:
     void shortcutsRequested();

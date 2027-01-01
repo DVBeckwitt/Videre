@@ -8,6 +8,7 @@ class QLineEdit;
 namespace videre {
 
 class App;
+class Header;
 
 class SpeechService : public QObject {
     Q_OBJECT
@@ -23,7 +24,7 @@ signals:
     void failed();
 };
 
-void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, QAbstractButton *music,
+void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, Header *header,
                        SpeechService *service = nullptr);
 
 }

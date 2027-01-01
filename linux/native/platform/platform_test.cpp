@@ -245,6 +245,74 @@ private slots:
         QCOMPARE(updates.size(), 1);
     }
 
+    void channelAlertsIgnoreRemovedAndReorderedUploads_data() {
+        QTest::addColumn<QString>("latest");
+        QTest::addColumn<int>("initialUploads");
+        QTest::newRow("new subscription") << QString() << 0;
+        QTest::newRow("legacy empty channel") << QString("") << 3;
+        QTest::newRow("legacy known upload") << QString("b") << 1;
+        QTest::newRow("legacy removed upload") << QString("removed") << 0;
+    }
+
+    void channelAlertsIgnoreRemovedAndReorderedUploads() {
+        QFETCH(QString, latest);
+        QFETCH(int, initialUploads);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const Instance site{"primary", "Fixture", QUrl("https://feed.example"), {}};
+        MediaItem channel;
+        channel.kind = Kind::Channel;
+        channel.id = "UCchannel";
+        channel.title = "Channel";
+        channel.instanceId = site.id;
+        channel.isPublic = true;
+        const auto deliver = [&](App &app, QSignalSpy &queries, const QStringList &ids) {
+            QTRY_COMPARE(queries.size(), 1);
+            Result result;
+            result.instanceId = site.id;
+            for (const auto &id : ids) {
+                MediaItem video;
+                video.id = id;
+                result.items.append(video);
+            }
+            emit app.queryFinished(queries.takeFirst().first().toULongLong(), result);
+        };
+        {
+            Store store(dir.path());
+            store.setInstances({site});
+            QVERIFY(setNotificationEnabled(store, channel, true));
+            if (!latest.isNull()) {
+                const QVariantMap snapshot{{"instance", site.id}, {"endpoint", site.url.toString()},
+                                           {"latest", latest}};
+                store.setSetting("targetNotificationSnapshots", QVariantMap{{channel.key(), snapshot}});
+            }
+            App app(store);
+            QSignalSpy queries(&app, &App::queryRequested);
+            TargetNotifications alerts(app);
+            QSignalSpy updates(&alerts, &TargetNotifications::newUploads);
+            deliver(app, queries, {"a", "b", "c"});
+            QCOMPARE(updates.size(), initialUploads ? 1 : 0);
+            if (initialUploads)
+                QCOMPARE(updates.first().at(1).toInt(), initialUploads);
+        }
+        Store store(dir.path());
+        App app(store);
+        QSignalSpy queries(&app, &App::queryRequested);
+        TargetNotifications alerts(app);
+        QSignalSpy updates(&alerts, &TargetNotifications::newUploads);
+        deliver(app, queries, {"b", "c", "older"});
+        QVERIFY(updates.isEmpty());
+        alerts.check();
+        deliver(app, queries, {"new", "new", "b", "c"});
+        QCOMPARE(updates.size(), 1);
+        QCOMPARE(updates.first().at(1).toLongLong(), 1);
+        QSignalSpy changes(&store, &Store::settingChanged);
+        alerts.check();
+        deliver(app, queries, {"b", "new", "c"});
+        QCOMPARE(updates.size(), 1);
+        QVERIFY(changes.isEmpty());
+    }
+
     void targetScopeAndCancellation() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

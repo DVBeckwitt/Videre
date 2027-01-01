@@ -208,6 +208,26 @@ bool validExtension(const QString &suffix) {
     return media.contains(suffix);
 }
 
+QString downloadPath(const QDir &directory, const MediaItem &item, const QString &suffix) {
+    const auto key = item.key().toUtf8();
+    const auto hash = QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex();
+    return directory.absoluteFilePath(QString::fromLatin1(hash) + "." + suffix);
+}
+
+MediaItem verifiedDownload(const QDir &directory, const MediaItem &item, qint64 bytes) {
+    const auto &url = item.url;
+    if (!item.extra.value("downloaded").toBool() || !url.isLocalFile() || !url.authority().isEmpty() ||
+        url.hasQuery() || url.hasFragment() || bytes <= 0)
+        return {};
+    const QFileInfo file(url.toLocalFile());
+    if (!file.isAbsolute() || !validExtension(file.suffix()) ||
+        file.absoluteFilePath() != downloadPath(directory, item, file.suffix()) ||
+        !file.isFile() || !file.isReadable() || file.isSymLink() || file.size() != bytes ||
+        file.canonicalFilePath() != file.absoluteFilePath())
+        return {};
+    return item;
+}
+
 QString sizeText(qint64 bytes) {
     return QLocale().formattedDataSize(bytes);
 }
@@ -239,13 +259,26 @@ Downloads::Downloads(App &app, QObject *parent, DownloadPolicy *policy)
         const bool explicitCopy = request.extra.value("downloaded").toBool();
         const bool imported = explicitCopy && !request.id.isEmpty() &&
                               (request.kind == Kind::LocalAudio || request.kind == Kind::LocalVideo);
-        if (!model || (!downloadable(request) && !imported) ||
-            (model->loaded_ && !model->rows_.contains(request.key())) ||
-            !model->app_.store().contains("downloads", request))
+        if (!model || (!downloadable(request) && !imported))
             return {};
-        model->loadProfile();
-        const auto row = model->rows_.value(request.key(), -1);
-        auto saved = model->media(row);
+        const auto &store = model->app_.store();
+        MediaItem saved;
+        if (model->loaded_) {
+            const int row = model->rows_.value(request.key(), -1);
+            if (row < 0 || !store.contains("downloads", request))
+                return {};
+            saved = model->media(row);
+        } else {
+            if (!explicitCopy && !store.contains("downloads", request))
+                return {};
+            const auto key = request.key();
+            const auto matches = store.itemsByKeys("downloads", {key});
+            if (matches.isEmpty() || matches.first().key() != key)
+                return {};
+            const auto &item = matches.first();
+            saved = verifiedDownload(QDir(store.profileDir() + "/downloads"), item,
+                                     item.extra.value("downloadBytes").toInteger());
+        }
         if (saved.url.isEmpty() || saved.isAudio() != request.isAudio() ||
             (explicitCopy && saved.url != request.url))
             return {};
@@ -410,32 +443,28 @@ bool Downloads::canToggle(int row) const {
     if (row < 0 || row >= rowCount())
         return false;
     const auto &job = jobs_.at(row);
-    return job.state != State::Ready && downloadable(job.item) &&
-           (!job.item.url.isLocalFile() || !QFileInfo::exists(job.item.url.toLocalFile()));
+    if (job.state == State::Ready || !downloadable(job.item))
+        return false;
+    if (!job.item.url.isLocalFile())
+        return true;
+    const QFileInfo file(job.item.url.toLocalFile());
+    return !file.isSymLink() && (!file.exists() || !verifiedCopy(job).url.isEmpty());
 }
 
 MediaItem Downloads::media(int row) const {
     if (row < 0 || row >= rowCount() || state(row) != State::Ready)
         return {};
-    const auto &job = jobs_.at(row);
-    const auto &url = job.item.url;
-    if (!job.item.extra.value("downloaded").toBool() || !url.isLocalFile() || !url.authority().isEmpty() ||
-        url.hasQuery() || url.hasFragment() || job.progress.bytes <= 0 ||
-        directory_.absolutePath() != app_.store().profileDir() + "/downloads")
+    return verifiedCopy(jobs_.at(row));
+}
+
+MediaItem Downloads::verifiedCopy(const Job &job) const {
+    if (directory_.absolutePath() != app_.store().profileDir() + "/downloads")
         return {};
-    const QFileInfo file(url.toLocalFile());
-    if (!file.isAbsolute() || !file.isFile() || !file.isReadable() || file.isSymLink() ||
-        file.size() != job.progress.bytes || !validExtension(file.suffix()) ||
-        file.canonicalFilePath() != file.absoluteFilePath() ||
-        file.absoluteFilePath() != pathFor(job.item, file.suffix()))
-        return {};
-    return job.item;
+    return verifiedDownload(directory_, job.item, job.progress.bytes);
 }
 
 QString Downloads::pathFor(const MediaItem &item, const QString &suffix) const {
-    const auto key = item.key().toUtf8();
-    const auto hash = QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex();
-    return directory_.absoluteFilePath(QString::fromLatin1(hash) + "." + suffix);
+    return downloadPath(directory_, item, suffix);
 }
 
 void Downloads::pauseAll() {
@@ -490,14 +519,30 @@ void Downloads::resetProfile() {
     updateReason();
 }
 
-void Downloads::validateSavedFile(int row) {
+MediaItem Downloads::validateSavedFile(int row) {
+    const auto item = media(row);
     auto &job = jobs_[row];
-    if (job.state != State::Ready || !media(row).url.isEmpty())
-        return;
+    if (job.state != State::Ready || !item.url.isEmpty())
+        return item;
     job.state = State::Failed;
     job.error = canToggle(row)
                     ? tr("The saved file is missing. Retry to download it again.")
                     : tr("The saved file is missing or incomplete. Remove this entry before replacing it.");
+    return {};
+}
+
+MediaItem Downloads::mediaForAction(int row) {
+    if (row < 0 || row >= rowCount() || state(row) != State::Ready) {
+        app_.notice(tr("The saved file is unavailable."));
+        return {};
+    }
+    const auto item = validateSavedFile(row);
+    if (item.url.isEmpty()) {
+        const auto reason = jobs_.at(row).error;
+        updateRow(row);
+        app_.notice(reason);
+    }
+    return item;
 }
 
 void Downloads::appendJob(const Job &job) {
@@ -1261,8 +1306,12 @@ void Downloads::resolved(quint64 id, const Source &source) {
         if (source.item.id == job.item.id) {
             if (job.item.title.trimmed().isEmpty())
                 job.item.title = source.item.title;
-            if (job.item.author.trimmed().isEmpty())
+            if (job.item.author.trimmed().isEmpty() && !source.item.author.trimmed().isEmpty()) {
                 job.item.author = source.item.author;
+                job.item.authorId = source.item.authorId;
+            } else if (job.item.authorId.isEmpty() && job.item.author == source.item.author) {
+                job.item.authorId = source.item.authorId;
+            }
             if (job.item.album.trimmed().isEmpty())
                 job.item.album = source.item.album;
             if (source.item.durationMs > 0)
@@ -1681,6 +1730,12 @@ void Downloads::changePauseState(int row, bool withoutSponsorBlock) {
         return;
     auto job = jobs_.at(target.row());
     const bool resume = job.state == State::Paused || job.state == State::Failed;
+    if (resume && job.item.url.isLocalFile() && !verifiedCopy(job).url.isEmpty()) {
+        job.state = State::Ready;
+        job.error.clear();
+        jobs_[target.row()] = job;
+        return updateRow(target.row());
+    }
     const bool missing = resume && job.item.url.isLocalFile();
     if (resume && (QFileInfo(directory_.absolutePath()).isSymLink() || !directory_.mkpath(".")))
         return app_.notice(tr("Cannot write to the downloads folder."));
@@ -1819,11 +1874,9 @@ void Downloads::importMedia(const QString &path) {
 }
 
 void Downloads::exportMedia(int row, const QString &path) {
-    const auto item = media(row);
-    if (item.url.isEmpty()) {
-        app_.notice(tr("The saved file is unavailable."));
+    const auto item = mediaForAction(row);
+    if (item.url.isEmpty())
         return;
-    }
     const auto directory = QFileInfo(path).dir().canonicalPath();
     const auto root = QDir(app_.store().root()).canonicalPath();
     if (directory.isEmpty() || directory == root || directory.startsWith(root + '/')) {

@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -116,6 +117,53 @@ private slots:
         f.action("Longest first")->trigger();
         QTRY_COMPARE(f.model->rowCount(), all.size());
         QCOMPARE(f.model->index(0, 0).data().toString(), all.last().title);
+    }
+
+    void playlistMoveOnlyWritesAdjacentRowsInTheActiveProfile() {
+        Fixture f;
+        const QString bucket = "playlist:Mix";
+        const auto original = f.store.profileId();
+        const auto other = f.store.addProfile("Other");
+        const auto tracks = songs(5);
+        QVERIFY(f.store.switchProfile(other));
+        f.store.replace(bucket, tracks);
+        QVERIFY(f.store.switchProfile(original));
+        auto duplicate = tracks.at(1);
+        duplicate.title = "Later copy";
+        f.store.replace(bucket, {tracks.at(0), tracks.at(1), tracks.at(4), tracks.at(2), duplicate, tracks.at(3)});
+        f.store.remove(bucket, tracks.at(4));
+        f.browser.open(bucket);
+        QSignalSpy changed(&f.store, &Store::collectionChanged);
+        QSqlDatabase db;
+        for (const auto &name : QSqlDatabase::connectionNames()) {
+            const auto connection = QSqlDatabase::database(name);
+            if (connection.databaseName() == f.dir.filePath("videre.sqlite"))
+                db = connection;
+        }
+        QVERIFY(db.isOpen());
+        const auto writes = [&db] {
+            QSqlQuery query("SELECT total_changes()", db);
+            return query.next() ? query.value(0).toLongLong() : -1;
+        };
+        const auto before = writes();
+        f.browser.action("move-up", tracks.first());
+        f.browser.action("move-down", tracks.at(3));
+        f.browser.action("move-down", tracks.at(4));
+        QVERIFY(changed.isEmpty());
+        f.browser.action("move-down", duplicate);
+        QCOMPARE(writes() - before, 2);
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(changed.first().first().toString(), bucket);
+        const auto moved = f.store.items(bucket);
+        QCOMPARE(moved.size(), 5);
+        QCOMPARE(moved.at(1).title, tracks.at(2).title);
+        QCOMPARE(moved.at(2).title, tracks.at(1).title);
+        QCOMPARE(moved.at(3).title, duplicate.title);
+        f.browser.action("move-up", tracks.at(1));
+        QCOMPARE(f.store.items(bucket).at(1).title, tracks.at(1).title);
+        QVERIFY(f.store.switchProfile(other));
+        QCOMPARE(f.store.items(bucket).at(1).title, tracks.at(1).title);
+        QCOMPARE(f.store.count(bucket), tracks.size());
     }
 
     void navigationCancelsPendingCollectionActions() {
@@ -521,6 +569,138 @@ private slots:
         emit f.app.queryFinished(pending, supplement);
         QCoreApplication::processEvents();
         QCOMPARE(f.model->rowCount(), 0);
+    }
+
+    void onRepeatIsBrowsableOfflineAndHonorsHistoryAndSectionChanges() {
+        Fixture f;
+        const auto repeat = Browser::musicSection("onRepeat");
+        auto song = songs(1).first();
+        song.durationMs = 100'000;
+        song.extra["playedMs"] = 92'000;
+        const auto now = QDateTime::currentDateTimeUtc();
+        for (int days : {7, 0}) {
+            song.extra["watchedAt"] = now.addDays(-days).addSecs(-120).toString(Qt::ISODateWithMs);
+            f.store.save("history", song);
+        }
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        f.browser.open("music", repeat);
+        QCOMPARE(f.model->rowCount(), 1);
+        QCOMPARE(f.model->index(0, 0).data().toString(), song.title);
+        QVERIFY(f.app.queue().isEmpty());
+        QVERIFY(f.button("Play all"));
+        QSignalSpy plays(&f.view, &Catalog::playAllRequested);
+        f.button("Play all")->click();
+        QCOMPARE(plays.size(), 1);
+        const auto tracks = plays.first().first().value<Items>();
+        QCOMPARE(tracks.size(), 1);
+        QCOMPARE(tracks.first().id, song.id);
+        QVERIFY(!tracks.first().extra.contains("musicPlays"));
+        MediaItem video;
+        video.id = "abcdefghijk";
+        video.title = "Another video";
+        f.store.save("history", video);
+        f.filter->setText(song.title);
+        QSignalSpy resets(f.model, &QAbstractItemModel::modelReset);
+        f.store.remove("history", video);
+        QVERIFY(resets.isEmpty());
+        QCOMPARE(f.filter->text(), song.title);
+        QCOMPARE(f.model->rowCount(), 1);
+        f.store.setSetting("musicSections", QStringList{});
+        QCOMPARE(f.model->rowCount(), 0);
+        f.store.setSetting("musicSections", QStringList{"onRepeat"});
+        QCOMPARE(f.model->rowCount(), 1);
+        f.store.setSetting("incognito", true);
+        f.browser.open("music", repeat);
+        QCOMPARE(f.model->rowCount(), 0);
+        f.store.setSetting("incognito", false);
+        f.browser.open("music", repeat);
+        QCOMPARE(f.model->rowCount(), 1);
+        f.store.clear("history");
+        QCOMPARE(f.model->rowCount(), 0);
+        const auto emptyState = [&] {
+            for (auto *label : f.view.findChildren<QLabel *>())
+                if (label->isVisible() && label->text() == "Songs you play often will appear here.")
+                    return true;
+            return false;
+        };
+        QVERIFY(emptyState());
+        f.store.setSetting("rememberHistory", false);
+        f.browser.reload();
+        QVERIFY(!emptyState());
+        QCoreApplication::processEvents();
+        QVERIFY(requests.isEmpty());
+    }
+
+    void genreChoicesUseVidereCatalogTerms() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        auto genres = Browser::musicGenres();
+        QCOMPARE(genres.mid(0, 4), QStringList({"Pop", "Jazz", "Classical", "Electronic"}));
+        QCOMPARE(genres.removeDuplicates(), 0);
+        QCOMPARE(genres.size(), 65);
+        const QMap<QString, QString> searches{
+            {"Children’s music", "children's music"},
+            {"Drum and bass", "drum and bass official music video"},
+            {"R&B/Soul", "r&b soul music"},
+            {"World", "world music"}
+        };
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        for (const auto &[genre, term] : searches.asKeyValueRange()) {
+            QVERIFY(genres.contains(genre));
+            f.browser.open("music", Browser::musicSection("genres", genre));
+            QTRY_COMPARE(requests.size(), 1);
+            QCOMPARE(requests.takeFirst().last().value<Query>().text, term);
+        }
+        f.browser.open("music", Browser::musicSection("genres", "Unknown genre"));
+        QCoreApplication::processEvents();
+        QVERIFY(requests.isEmpty());
+    }
+
+    void genreSelectionKeepsMusicSearchSeparateFromDiscover() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
+        f.store.setSetting("country", "GB");
+        f.store.setSetting("discoveryCache", true);
+        f.store.setSetting("discoveryMusic", true);
+        f.store.setSetting("musicInterests", QStringList{"Piano"});
+        const auto jazz = Browser::musicSection("genres", "Jazz");
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        f.browser.open("music", jazz);
+        QTRY_VERIFY(!requests.isEmpty());
+        const auto query = requests.first().last().value<Query>();
+        QCOMPARE(query.type, QueryType::MusicSearch);
+        QCOMPARE(query.text, "jazz music");
+        QCOMPARE(query.options.value("type").toString(), "songs");
+        QCOMPARE(query.options.value("region").toString(), "GB");
+        QVERIFY(!query.options.contains("discoveryCache"));
+        Result result;
+        result.instanceId = "first";
+        result.items = songs(1);
+        result.items.first().isPublic = true;
+        result.items.first().durationMs = 200'000;
+        result.items.first().id = "abcdefghijk";
+        emit f.app.queryFinished(requests.first().first().toULongLong(), result);
+        QCoreApplication::processEvents();
+        QCOMPARE(requests.size(), 1);
+        QCOMPARE(f.model->rowCount(), 1);
+        QVERIFY(f.browser.canResumeRoute("music"));
+        QVERIFY(!f.browser.canResumeRoute("home"));
+        QVERIFY(f.browser.canResume("music", jazz));
+        QVERIFY(!f.browser.canResume("music", {}));
+        QVERIFY(!f.browser.canResume("music", Browser::musicSection("genres")));
+        f.browser.open("music", Browser::musicSection("genres"));
+        QTRY_COMPARE(requests.size(), 2);
+        QCOMPARE(requests.last().last().value<Query>().text, "pop music");
+        const auto pending = requests.last().first().toULongLong();
+        QSignalSpy cancelled(&f.app, &App::cancelRequested);
+        f.browser.open("music", Browser::musicSection("onRepeat"));
+        QCOMPARE(cancelled.size(), 1);
+        QCOMPARE(cancelled.first().first().toULongLong(), pending);
+        emit f.app.queryFinished(pending, result);
+        QCoreApplication::processEvents();
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(f.model->rowCount(), 0);
+        QVERIFY(f.store.items("searchHistory").isEmpty());
     }
 
     void supplementaryMusicPagesRetryAndCancelOnNavigation() {
@@ -1036,6 +1216,101 @@ private slots:
         QCOMPARE(tools.at(1).first().toString(), "smart-playlists");
     }
 
+    void channelLinksKeepTheSelectedCreatorAndInstance() {
+        Fixture f;
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        QSignalSpy playback(&f.app, &App::resolveRequested);
+        MediaItem upload;
+        upload.kind = Kind::Video;
+        upload.id = "abcdefghijk";
+        upload.instanceId = "first";
+        upload.author = "Uploader";
+        upload.authorId = "UCfixture";
+        upload.extra = {{"authenticated", true}, {"continuation", "only-for-this-page"}};
+        emit f.view.actionRequested("channel", upload);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "channel");
+        const auto owner = opened.takeFirst().last().value<MediaItem>();
+        QCOMPARE(owner.kind, Kind::Channel);
+        QCOMPARE(owner.id, upload.authorId);
+        QCOMPARE(owner.instanceId, upload.instanceId);
+        QCOMPARE(owner.extra, QJsonObject({{"authenticated", true}}));
+        QVERIFY(!owner.isPublic);
+
+        emit f.app.accountSessionChanged(upload.instanceId, false);
+        MediaItem comment;
+        comment.kind = Kind::Comment;
+        comment.id = "comment-id";
+        comment.instanceId = "second";
+        comment.authorId = upload.authorId;
+        comment.title = "Commenter";
+        comment.extra = {{"replies", "only-for-this-thread"}};
+        emit f.view.activated(comment);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "channel");
+        const auto author = opened.takeFirst().last().value<MediaItem>();
+        QCOMPARE(author.id, comment.authorId);
+        QCOMPARE(author.title, comment.title);
+        QCOMPARE(author.instanceId, comment.instanceId);
+        QVERIFY(author.extra.isEmpty());
+        comment.authorId = "  ";
+        emit f.view.actionRequested("channel", comment);
+        QVERIFY(opened.isEmpty());
+        QVERIFY(playback.isEmpty());
+    }
+
+    void musicBylinesKeepArtistAndPrivacy_data() {
+        QTest::addColumn<Kind>("kind");
+        QTest::addColumn<bool>("music");
+        QTest::addColumn<Kind>("expected");
+        QTest::newRow("song") << Kind::Song << false << Kind::Artist;
+        QTest::newRow("album") << Kind::Album << false << Kind::Artist;
+        QTest::newRow("music playlist") << Kind::Playlist << true << Kind::Artist;
+        QTest::newRow("video playlist") << Kind::Playlist << false << Kind::Channel;
+    }
+
+    void musicBylinesKeepArtistAndPrivacy() {
+        QFETCH(Kind, kind);
+        QFETCH(bool, music);
+        QFETCH(Kind, expected);
+        Fixture f;
+        MediaItem source;
+        source.kind = kind;
+        source.id = "abcdefghijk";
+        source.author = "Creator";
+        source.authorId = "UCabcdefghijklmnopqrstuv";
+        source.instanceId = "original";
+        source.extra = {{"music", music}, {"authenticated", true}, {"isListed", false}, {"indexId", "private"}};
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        emit f.view.actionRequested("channel", source);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toString(), "channel");
+        const auto creator = opened.first().last().value<MediaItem>();
+        QCOMPARE(creator.kind, expected);
+        QCOMPARE(creator.id, source.authorId);
+        QCOMPARE(creator.title, source.author);
+        QCOMPARE(creator.instanceId, source.instanceId);
+        QVERIFY(!creator.isPublic);
+        QCOMPARE(creator.extra, QJsonObject({{"authenticated", true}, {"isListed", false}}));
+    }
+
+    void channelActionAcceptsAlreadyResolvedCreators() {
+        Fixture f;
+        QSignalSpy opened(&f.browser, &Browser::openRequested);
+        for (const auto kind : {Kind::Channel, Kind::Artist}) {
+            MediaItem creator;
+            creator.kind = kind;
+            creator.id = "UCfixture";
+            creator.title = "Artist";
+            creator.instanceId = "original";
+            creator.extra["isListed"] = false;
+            emit f.view.actionRequested("channel", creator);
+            QCOMPARE(opened.size(), 1);
+            QCOMPARE(opened.first().first().toString(), "channel");
+            QCOMPARE(opened.takeFirst().last().value<MediaItem>().toJson(), creator.toJson());
+        }
+    }
+
     void derivedPrivateRowsStayLocal_data() {
         QTest::addColumn<QJsonObject>("origin");
         QTest::addColumn<bool>("portable");
@@ -1348,6 +1623,39 @@ private slots:
         QVERIFY(!f.store.exportProfile().value("collections").toObject().contains("favorites"));
     }
 
+    void channelPlaylistUsesOriginalInstanceWithoutAccountEndpoint() {
+        Fixture f;
+        f.store.setInstances({{"first", "Fixture", QUrl("https://first.invalid"), {}},
+                              {"second", "Other", QUrl("https://second.invalid"), {}}});
+        QSignalSpy requests(&f.app, &App::queryRequested);
+        MediaItem list;
+        list.kind = Kind::Playlist;
+        list.id = "PLfixture";
+        list.instanceId = "second";
+        list.extra = {{"authenticated", true}, {"fromChannel", true}};
+        f.browser.open("playlist", list);
+        QTRY_COMPARE(requests.size(), 1);
+        const auto query = requests.first().last().value<Query>();
+        QCOMPARE(query.type, QueryType::Playlist);
+        QCOMPARE(query.instanceId, list.instanceId);
+        QVERIFY(!query.options.contains("authenticated"));
+        Result result;
+        result.instanceId = list.instanceId;
+        result.items = songs(1);
+        result.items.first().isPublic = true;
+        emit f.app.queryFinished(requests.first().first().toULongLong(), result);
+        QSignalSpy plays(&f.view, &Catalog::playAllRequested);
+        QVERIFY(f.button("Play all"));
+        f.button("Play all")->click();
+        QCOMPARE(plays.size(), 1);
+        const auto items = plays.first().first().value<Items>();
+        QCOMPARE(items.size(), 1);
+        QCOMPARE(items.first().instanceId, list.instanceId);
+        QVERIFY(!items.first().isPublic && items.first().extra.value("authenticated").toBool());
+        emit f.app.accountSessionChanged(list.instanceId, false);
+        QCOMPARE(f.model->rowCount(), 0);
+    }
+
     void switchingAccountsCannotRetryThePreviousPrivatePlaylist() {
         Fixture f;
         f.store.setInstances({{"first", "Fixture", QUrl("https://fixture.invalid"), {}}});
@@ -1360,6 +1668,7 @@ private slots:
         list.extra["authenticated"] = true;
         f.browser.open("playlist", list);
         QTRY_COMPARE(requests.size(), 1);
+        QVERIFY(requests.first().last().value<Query>().options.value("authenticated").toBool());
         const auto pending = requests.takeFirst().first().toULongLong();
         emit f.app.accountSessionChanged("first", false);
         emit f.app.accountSessionChanged("first", true);

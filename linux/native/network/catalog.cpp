@@ -32,6 +32,23 @@ bool videoId(QStringView id) {
     return id.size() == 11 && identifier(id);
 }
 
+QString authorId(const QJsonObject &data) {
+    const auto value = data.value(u"authorId");
+    const auto id = value.toString();
+    if (!id.isEmpty())
+        return identifier(id) ? id : community::normalizeChannelId(id);
+    if (!value.isUndefined() && !value.isNull() && !value.isString())
+        return {};
+    return community::parseAuthorUrl(data.value(u"authorUrl").toString()).id;
+}
+
+bool validCursor(QStringView token) {
+    constexpr int maxCursorLength = 8192;
+    return token.size() <= maxCursorLength && std::none_of(token.begin(), token.end(), [](QChar c) {
+        return c.isSpace() || c.unicode() < 0x20 || c.unicode() == 0x7f;
+    });
+}
+
 bool albumId(QStringView id) {
     return id.startsWith(u"OLAK5uy_") && id.size() > 8 && identifier(id);
 }
@@ -143,9 +160,13 @@ Request request(const Query &query, const QString &region, const QString &langua
             add("page", page);
         } else if (tab == "videos" || tab == "shorts" || tab == "streams" || tab == "playlists" ||
                    tab == "releases") {
+            const auto sort = query.options.value("sort").toString();
+            if (!validCursor(query.continuation) ||
+                (tab == "videos" && !sort.isEmpty() && sort != "newest" && sort != "oldest" && sort != "popular"))
+                return invalid();
             endpoint += "/" + tab;
             add("continuation", query.continuation);
-            add("sort_by", query.options.value("sort").toString());
+            add("sort_by", sort);
         } else if (!tab.isEmpty()) {
             return invalid();
         }
@@ -169,7 +190,7 @@ Request request(const Query &query, const QString &region, const QString &langua
         break;
     }
     case QueryType::Comments:
-        if (!videoId(id))
+        if (!videoId(id) || !validCursor(query.continuation))
             return invalid();
         endpoint = "comments/" + id;
         add("continuation", query.continuation);
@@ -217,11 +238,12 @@ QString plainText(QString value) {
     return QTextDocumentFragment::fromHtml("<pre>" + value + "</pre>").toPlainText();
 }
 
-QString description(const QJsonObject &row, const QString &key) {
+QString description(const QJsonObject &row, QStringView key = u"description",
+                    QStringView htmlKey = u"descriptionHtml") {
     const auto text = row.value(key).toString().trimmed();
     if (!text.isEmpty())
         return text;
-    auto html = row.value(key + "Html").toString();
+    auto html = row.value(htmlKey).toString();
     if (html.isEmpty())
         return {};
     static const QRegularExpression breaks("<(?:br\\s*/?|/p|/div)>",
@@ -281,16 +303,41 @@ QUrl artwork(const Instance &instance, const QString &source) {
 }
 
 QUrl thumbnail(const Instance &instance, const QJsonArray &images) {
-    QUrl best;
-    int bestWidth = 0;
+    if (images.isEmpty())
+        return {};
     constexpr int cardWidth = 320;
-    for (const auto &image : images) {
-        const auto row = image.toObject();
-        const auto width = row.value("width").toInt();
-        if (!best.isEmpty() &&
-            (bestWidth >= cardWidth ? width < cardWidth || width >= bestWidth : width <= bestWidth))
+    const auto better = [](int width, int current) {
+        return current < cardWidth ? width > current : width >= cardWidth && width < current;
+    };
+    const auto widthAt = [&](qsizetype index) {
+        return images.at(index).toObject().value(QLatin1String("width")).toInt();
+    };
+    const auto artworkAt = [&](qsizetype index) {
+        return artwork(instance, images.at(index).toObject().value(QLatin1String("url")).toString());
+    };
+    if (images.size() == 1)
+        return artworkAt(0);
+
+    qsizetype preferred = 0;
+    int bestWidth = widthAt(0);
+    for (qsizetype i = 1; i < images.size() && bestWidth != cardWidth; ++i) {
+        const auto width = widthAt(i);
+        if (better(width, bestWidth)) {
+            preferred = i;
+            bestWidth = width;
+        }
+    }
+    auto best = artworkAt(preferred);
+    if (!best.isEmpty())
+        return best;
+
+    for (qsizetype i = 0; i < images.size(); ++i) {
+        if (i == preferred)
             continue;
-        const auto url = artwork(instance, row.value("url").toString());
+        const auto width = widthAt(i);
+        if (!best.isEmpty() && !better(width, bestWidth))
+            continue;
+        const auto url = artworkAt(i);
         if (url.isEmpty())
             continue;
         best = url;
@@ -299,6 +346,13 @@ QUrl thumbnail(const Instance &instance, const QJsonArray &images) {
             break;
     }
     return best;
+}
+
+void copyCount(const QJsonObject &source, QJsonObject &target, const char *key) {
+    const auto name = QLatin1String(key);
+    const auto count = integer(source.value(name), -1);
+    if (count >= 0)
+        target.insert(name, count);
 }
 
 QJsonObject details(const QJsonObject &data, Kind kind) {
@@ -313,19 +367,19 @@ QJsonObject details(const QJsonObject &data, Kind kind) {
             extra.insert("authorUrl", authorUrl);
     }
     for (const auto key : {"viewCount", "likeCount", "dislikeCount", "subCount", "videoCount", "index",
-                           "premiereTimestamp", "commentCount"}) {
-        const auto count = integer(data.value(key), -1);
-        if (count >= 0)
-            extra.insert(key, count);
-    }
+                           "premiereTimestamp", "commentCount"})
+        copyCount(data, extra, key);
     for (const auto key : {"publishedText", "viewCountText", "subCountText", "genre", "indexId"}) {
-        const auto text = data.value(key).toString();
+        const auto name = QLatin1String(key);
+        const auto text = data.value(name).toString();
         if (!text.isEmpty())
-            extra.insert(key, text);
+            extra.insert(name, text);
     }
     for (const auto key : {"isUpcoming", "authorVerified", "isShort", "isPinned", "isEdited"}) {
-        if (data.value(key).isBool())
-            extra.insert(key, data.value(key));
+        const auto name = QLatin1String(key);
+        const auto flag = data.value(name);
+        if (flag.isBool())
+            extra.insert(name, flag);
     }
     constexpr int maxKeywords = 64;
     constexpr int keywordLength = 100;
@@ -436,12 +490,18 @@ void addCaptions(MediaItem &item, const QJsonArray &captions) {
 }
 
 void addMusic(MediaItem &item, const QJsonObject &metadata) {
-    item.title = metadata.value("title").toString(item.title);
-    item.author = metadata.value("artist").toString(item.author);
-    item.album = metadata.value("album").toString();
-    const auto album = metadata.value("albumPlaylistId").toString();
-    if (albumId(album))
-        item.extra.insert("albumPlaylistId", album);
+    if (!metadata.isEmpty()) {
+        const auto title = metadata.value("title").toString().trimmed();
+        const auto artist = metadata.value("artist").toString().trimmed();
+        if (!title.isEmpty())
+            item.title = title;
+        if (!artist.isEmpty())
+            item.author = artist;
+        item.album = metadata.value("album").toString();
+        const auto album = metadata.value("albumPlaylistId").toString();
+        if (albumId(album))
+            item.extra.insert("albumPlaylistId", album);
+    }
     if (!item.author.endsWith(" - Topic"))
         return;
     item.author.chop(8);
@@ -460,34 +520,34 @@ void addMusic(MediaItem &item, const QJsonObject &metadata) {
 
 MediaItem video(const Instance &instance, const QJsonObject &data, bool asSong, bool listing) {
     MediaItem item;
-    item.id = data.value("videoId").toString();
-    item.title = data.value("title").toString().trimmed();
+    item.id = data.value(u"videoId").toString();
+    item.title = data.value(u"title").toString().trimmed();
     if (!videoId(item.id) || item.title.isEmpty())
         return {};
     item.kind = asSong ? Kind::Song : Kind::Video;
     item.instanceId = instance.id;
-    item.author = data.value("author").toString().trimmed();
-    item.authorId = data.value("authorId").toString();
-    item.description = description(data, "description");
-    item.live = data.value("liveNow").toBool();
-    const auto seconds = integer(data.value("lengthSeconds"));
+    item.author = data.value(u"author").toString().trimmed();
+    item.authorId = authorId(data);
+    item.description = description(data);
+    item.live = data.value(u"liveNow").toBool();
+    const auto seconds = integer(data.value(u"lengthSeconds"));
     if (seconds > 0 && seconds <= std::numeric_limits<qint64>::max() / 1000)
         item.durationMs = seconds * 1000;
     item.extra = details(data, item.kind);
-    item.isPublic = item.extra.value("isListed").toBool(listing);
-    if (data.value("type").toString() == "shortVideo")
+    item.isPublic = item.extra.value(u"isListed").toBool(listing);
+    if (data.value(u"type").toString() == "shortVideo")
         item.extra.insert("isShort", true);
-    const auto track = data.value("musicMetadata").toObject();
     if (asSong) {
+        const auto track = data.value(u"musicMetadata").toObject();
         addMusic(item, track);
-        item.thumbnail = thumbnail(instance, track.value("thumbnails").toArray());
+        item.thumbnail = thumbnail(instance, track.value(u"thumbnails").toArray());
     }
     if (item.thumbnail.isEmpty())
-        item.thumbnail = thumbnail(instance, data.value("videoThumbnails").toArray());
+        item.thumbnail = thumbnail(instance, data.value(u"videoThumbnails").toArray());
     if (item.thumbnail.isEmpty())
         item.thumbnail = artwork(instance, "/vi/" + item.id + "/mqdefault.jpg");
-    addChapters(item, data.value("chapters").toArray());
-    addCaptions(item, data.value("captions").toArray());
+    addChapters(item, data.value(u"chapters").toArray());
+    addCaptions(item, data.value(u"captions").toArray());
     return item;
 }
 
@@ -503,7 +563,7 @@ MediaItem channel(const Instance &instance, const QJsonObject &data, bool asArti
     item.title = item.author;
     item.kind = asArtist ? Kind::Artist : Kind::Channel;
     item.instanceId = instance.id;
-    item.description = description(data, "description");
+    item.description = description(data);
     item.thumbnail = thumbnail(instance, data.value("authorThumbnails").toArray());
     item.extra = details(data, item.kind);
     item.isPublic = item.extra.value("isListed").toBool(true);
@@ -520,15 +580,17 @@ MediaItem playlist(const Instance &instance, const QJsonObject &data, bool asMus
         return {};
     item.kind = asMusic && albumId(item.id) ? Kind::Album : Kind::Playlist;
     item.instanceId = instance.id;
-    item.author = data.value("author").toString();
-    item.authorId = data.value("authorId").toString();
-    item.description = description(data, "description");
+    item.author = data.value("author").toString().trimmed();
+    item.authorId = authorId(data);
+    item.description = description(data);
     item.thumbnail = artwork(instance, data.value("playlistThumbnail").toString());
     if (item.thumbnail.isEmpty()) {
         const auto entries = data.value("videos").toArray();
-        if (!entries.isEmpty())
-            item.thumbnail =
-                thumbnail(instance, entries.first().toObject().value("videoThumbnails").toArray());
+        for (const auto &entry : entries) {
+            item.thumbnail = thumbnail(instance, entry.toObject().value("videoThumbnails").toArray());
+            if (!item.thumbnail.isEmpty())
+                break;
+        }
     }
     item.extra = details(data, item.kind);
     item.isPublic = !account && item.extra.value("isListed").toBool(true);
@@ -543,21 +605,31 @@ MediaItem playlist(const Instance &instance, const QJsonObject &data, bool asMus
 
 MediaItem comment(const Instance &instance, const QJsonObject &data) {
     MediaItem item;
-    item.description = description(data, "content");
+    item.description = description(data, u"content", u"contentHtml");
     if (item.description.isEmpty())
         return {};
     item.kind = Kind::Comment;
-    item.id = data.value("commentId").toString();
-    item.title = item.author = data.value("author").toString();
-    item.authorId = data.value("authorId").toString();
+    item.id = data.value(u"commentId").toString();
+    item.title = item.author = data.value(u"author").toString().trimmed();
+    item.authorId = authorId(data);
     item.instanceId = instance.id;
-    item.thumbnail = thumbnail(instance, data.value("authorThumbnails").toArray());
+    item.thumbnail = thumbnail(instance, data.value(u"authorThumbnails").toArray());
+    if (item.thumbnail.isEmpty())
+        item.thumbnail = artwork(instance, data.value(u"authorThumbnail").toString());
     item.extra = details(data, item.kind);
-    const auto replies = data.value("replies").toObject();
-    const auto token = replies.value("continuation").toString();
-    if (!token.isEmpty())
-        item.extra.insert("replies", QJsonObject{{"continuation", token},
-                                                 {"replyCount", integer(replies.value("replyCount"))}});
+    const auto owner = data.value(u"authorIsChannelOwner");
+    if (owner.isBool())
+        item.extra.insert("authorIsChannelOwner", owner);
+    const auto replies = data.value(u"replies").toObject();
+    if (!replies.isEmpty()) {
+        QJsonObject thread;
+        copyCount(replies, thread, "replyCount");
+        const auto token = replies.value(u"continuation").toString();
+        if (!token.isEmpty() && validCursor(token))
+            thread.insert("continuation", token);
+        if (!thread.isEmpty())
+            item.extra.insert("replies", thread);
+    }
     return item;
 }
 
@@ -639,9 +711,13 @@ enum class Listing { Videos, Channels, Playlists, Search, Comments, History };
 void pagination(Result &result, const Query &query, const QJsonObject &data, const QJsonArray &rows,
                 Listing listing) {
     result.extra.insert("receivedCount", rows.size());
-    if (rows.isEmpty())
+    const bool channel = (query.type == QueryType::Channel || query.type == QueryType::Artist) &&
+                         listing != Listing::Search;
+    if (rows.isEmpty() && (!channel || query.options.value("tab").toString().isEmpty()))
         return;
     auto next = data.value("continuation").toString();
+    if ((channel || listing == Listing::Comments) && !validCursor(next))
+        next.clear();
     bool paged = listing == Listing::Search;
     if (query.type == QueryType::Feed) {
         paged = rows.size() >= feedPageSize;
@@ -766,8 +842,11 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
             listing = Listing::Playlists;
         } else if (tab == "search") {
             listing = Listing::Search;
+        } else if (tab == "videos" || tab == "shorts" || tab == "streams") {
+            if (!document.isArray())
+                rows = data.value("videos");
         } else {
-            rows = data.value("videos");
+            return invalid();
         }
         break;
     case QueryType::Album:
@@ -790,7 +869,7 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
             return invalid();
         rows = data.value("comments");
         listing = Listing::Comments;
-        result.extra.insert("commentCount", integer(data.value("commentCount")));
+        copyCount(data, result.extra, "commentCount");
         break;
     case QueryType::Subscriptions:
         listing = Listing::Channels;
@@ -821,7 +900,7 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
     QSet<QString> seen;
     bool filtered = false;
     for (const auto &entry : entries) {
-        const auto row = entry.toObject();
+        auto row = entry.toObject();
         auto kind = listing;
         if (kind == Listing::Search) {
             const auto type = row.value("type").toString();
@@ -842,7 +921,7 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
                       !restrictedPage && query.type != QueryType::Playlist && query.type != QueryType::Album);
             if (!item.id.isEmpty() && tab == "shorts")
                 item.extra.insert("isShort", true);
-            if (query.type == QueryType::Video && query.id == item.id)
+            if (query.type == QueryType::Video && (query.id == item.id || authenticatedOrigin(row)))
                 continue;
             if (query.type == QueryType::Album) {
                 item.album = data.value("title").toString();
@@ -853,6 +932,8 @@ Result parse(const Query &query, const Instance &instance, const QJsonDocument &
             item = channel(instance, row, asMusic);
             break;
         case Listing::Playlists:
+            if (listing == Listing::Playlists && !account)
+                row.remove("mixId");
             item = playlist(instance, row, asMusic, account);
             break;
         case Listing::Comments:

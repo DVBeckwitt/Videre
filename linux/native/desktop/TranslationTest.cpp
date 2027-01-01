@@ -3,12 +3,15 @@
 #include "core/modules.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
+#include <QStyleOption>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
@@ -61,6 +64,14 @@ private slots:
         QTest::newRow("German") << QString("de") << QString("Einstellungen") << false;
         QTest::newRow("French") << QString("fr") << QString("Paramètres") << false;
         QTest::newRow("Arabic") << QString("ar") << QString("الإعدادات") << true;
+        QTest::newRow("Spanish") << QString("es") << QString("Ajustes") << false;
+        QTest::newRow("Portuguese") << QString("pt") << QString("Definições") << false;
+        QTest::newRow("Japanese") << QString("ja") << QString("設定") << false;
+        QTest::newRow("Russian") << QString("ru") << QString("Настройки") << false;
+        QTest::newRow("Italian") << QString("it") << QString("Impostazioni") << false;
+        QTest::newRow("Korean") << QString("ko") << QString("설정") << false;
+        QTest::newRow("Turkish") << QString("tr") << QString("Ayarlar") << false;
+        QTest::newRow("Ukrainian") << QString("uk") << QString("Налаштування") << false;
         QTest::newRow("Simplified Chinese") << QString("zh") << QString("设置") << false;
         QTest::newRow("Traditional Chinese") << QString("zh_Hant") << QString("設定") << false;
     }
@@ -74,6 +85,13 @@ private slots:
         Store store(root.path());
         QVERIFY(setUiLanguage(store, code));
         installTranslations(*qApp, store);
+        for (const auto *source : {"Discover", "Genres", "Top charts", "On repeat", "Customize Home…",
+                                  "All sections", "Reduce motion"}) {
+            const auto text = QCoreApplication::translate("videre::MainWindow", source);
+            const bool unchanged = code == "en" || (QString::fromUtf8(source) == "Genres" && (code == "de" || code == "fr"));
+            QCOMPARE(text == source, unchanged);
+            QCOMPARE(text.endsWith(u'…'), QString::fromUtf8(source).endsWith(u'…'));
+        }
         App app(store);
         std::unique_ptr<QMainWindow> window(createWindow(app, {}));
         window->resize(1280, 800);
@@ -96,6 +114,33 @@ private slots:
         QCOMPARE(heading->text(), settings);
         window->resize(640, 480);
         QTRY_COMPARE(window->size(), QSize(640, 480));
+        auto *category = page->findChild<QComboBox *>("settingsCategory");
+        auto *search = page->findChild<QLineEdit *>("settingsSearch");
+        auto *motion = page->findChild<QCheckBox *>("reduceMotion");
+        QVERIFY(category && search && motion);
+        QTRY_COMPARE(category->visibleRegion(), QRegion(category->rect()));
+        QTRY_COMPARE(search->visibleRegion(), QRegion(search->rect()));
+        QVERIFY(!category->geometry().intersects(search->geometry()));
+        QCOMPARE(category->x() > search->x(), rtl);
+        QStyleOptionComboBox option;
+        option.initFrom(category);
+        const auto field = category->style()->subControlRect(QStyle::CC_ComboBox, &option,
+                                                             QStyle::SC_ComboBoxEditField, category);
+        QVERIFY(field.width() >= category->fontMetrics().horizontalAdvance(category->currentText()));
+        QStyleOptionFrame frame;
+        frame.initFrom(search);
+        const auto input = search->style()->subElementRect(QStyle::SE_LineEditContents, &frame, search);
+        QVERIFY(input.width() >= search->fontMetrics().horizontalAdvance(search->placeholderText()));
+        if (code == "de") {
+            QCOMPARE(category->currentText(), "Alle Bereiche");
+            QCOMPARE(motion->text(), "Bewegung reduzieren");
+        } else if (code == "ar") {
+            QCOMPARE(category->currentText(), "كل الأقسام");
+            QCOMPARE(motion->text(), "تقليل الحركة");
+        }
+        search->setText(motion->text());
+        QTRY_VERIFY(!motion->visibleRegion().isEmpty());
+        QVERIFY(!selector->isVisible());
     }
 
     void cleanup() {

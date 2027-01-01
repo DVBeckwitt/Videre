@@ -41,6 +41,8 @@ add_custom_command(OUTPUT ${catalogs}
         "${CMAKE_CURRENT_SOURCE_DIR}/ui_labels.json" ${native_text_sources}
     DEPENDS videre_translation_generator ${arb_files} ui_labels.json ${native_text_sources}
     VERBATIM)
+qt_add_resources(videre_desktop videre_icons
+    PREFIX "/videre/icons" FILES chevron-dark.xpm chevron-light.xpm)
 qt_add_resources(videre_desktop videre_languages
     PREFIX "/videre/languages" BASE "${catalog_dir}" FILES ${catalogs})
 

@@ -4,6 +4,7 @@
 #include "Navigation.h"
 #include "core/app.h"
 #include "core/community.h"
+#include "core/seek_step.h"
 #include "platform/notification_target.h"
 #include "recommendations/profile_signals.h"
 #include "translation.h"
@@ -19,6 +20,8 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -73,14 +76,16 @@ void about(QWidget *parent) {
 QFormLayout *section(QVBoxLayout *layout, const QString &heading) {
     auto *panel = new QFrame;
     panel->setObjectName("settingsCard");
-    panel->setStyleSheet("QFrame#settingsCard { background: palette(alternate-base); border-radius: 12px; }");
+    panel->setStyleSheet("QFrame#settingsCard { background: palette(alternate-base); border-radius: 18px; }");
     auto *form = new QFormLayout(panel);
-    form->setContentsMargins(18, 14, 18, 18);
+    form->setContentsMargins(20, 18, 20, 20);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    form->setLabelAlignment(Qt::AlignLeading | Qt::AlignVCenter);
     form->setVerticalSpacing(12);
     form->setHorizontalSpacing(22);
     auto *title = new QLabel(heading);
+    title->setWordWrap(true);
     auto font = title->font();
     font.setWeight(QFont::DemiBold);
     font.setPointSizeF(title->fontInfo().pointSizeF() + 2);
@@ -90,10 +95,12 @@ QFormLayout *section(QVBoxLayout *layout, const QString &heading) {
     return form;
 }
 
-QPushButton *button(QFormLayout *form, const QString &title, const QString &label) {
+QPushButton *button(QFormLayout *form, const QString &description, const QString &label) {
     auto *button = new QPushButton(label);
     button->setCursor(Qt::PointingHandCursor);
-    form->addRow(title, button);
+    button->setAccessibleDescription(description);
+    button->setToolTip(description);
+    form->addRow(button);
     return button;
 }
 
@@ -120,13 +127,13 @@ void discoverySearches(QVBoxLayout *layout, Store &store) {
     disclosure->setObjectName("muted");
     form->addRow(disclosure);
     auto *topics = toggle(form, store, "discoveryTopics",
-                          Settings::tr("Use interests and activity to search for more videos on Home"), false);
+                          Settings::tr("Find videos using my interests and activity"), false);
     auto *subscriptions = toggle(form, store, "discoverySubscriptions",
                                  Settings::tr("Find new videos from my public subscriptions"), false);
     auto *related = toggle(form, store, "discoveryRelated",
                            Settings::tr("Find related videos from my public watch history"), false);
     auto *music = toggle(form, store, "discoveryMusic",
-                         Settings::tr("Find more songs from my chosen artists and interests"), false);
+                         Settings::tr("Find songs using my chosen artists and interests"), false);
     const auto update = [topics, subscriptions, related, music, &store] {
         const bool watch = profile_signals::enabled(store, false);
         for (auto *control : {topics, subscriptions, related})
@@ -181,6 +188,27 @@ void positiveInteger(QFormLayout *form, Store &store, const QString &key, const 
         if (profile == store.profileId())
             store.setSetting(key, value);
     });
+}
+
+void videoSkipControls(QFormLayout *form, Store &store) {
+    auto *step = new QComboBox;
+    step->setObjectName("skipStep");
+    for (int seconds : videoSkipSteps)
+        step->addItem(QLocale().toString(seconds) + " " + Settings::tr("secs"), seconds);
+    form->addRow(Settings::tr("Skip forward/backward step"), step);
+    const auto refresh = [step, &store] {
+        const QSignalBlocker blocker(step);
+        step->setCurrentIndex(step->findData(videoSkipStepSeconds(store)));
+    };
+    refresh();
+    QObject::connect(&store, &Store::settingChanged, step, [refresh](const QString &key) {
+        if (key == "skipStep")
+            refresh();
+    });
+    QObject::connect(step, &QComboBox::currentIndexChanged, step, [step, &store] {
+        store.setSetting("skipStep", step->currentData());
+    });
+    toggle(form, store, "skipExponentially", Settings::tr("Exponential skip forward/backward"), true);
 }
 
 void languageChoice(QFormLayout *form, App &app) {
@@ -337,6 +365,12 @@ void editOrder(Store &store, QWidget *parent, const QString &key, const QString 
     dialog->open();
 }
 
+Choices homeChoices() {
+    return {{"continueWatching", Settings::tr("Continue watching")}, {"topics", Settings::tr("Topics")},
+            {"subscriptions", Settings::tr("Subscriptions")}, {"feed", Settings::tr("Account feed")},
+            {"local-feed", Settings::tr("On-device feed")}, {"offline", Settings::tr("Offline videos")}};
+}
+
 void navigationSettings(QFormLayout *form, App &app) {
     auto &store = app.store();
     const auto destinations = Sidebar::routeChoices();
@@ -364,29 +398,31 @@ void navigationSettings(QFormLayout *form, App &app) {
     QObject::connect(startup, &QComboBox::currentIndexChanged, startup, [&store, startup] {
         store.setSetting("startupPage", startup->currentData());
     });
-    toggle(form, store, "compactSidebar", Settings::tr("Compact sidebar"), false);
-    const auto editor = [form, &store](const QString &key, const QString &title, const Choices &choices,
-                                       const QStringList &defaults) {
-        auto *edit = button(form, title, Settings::tr("Customize…"));
+    const auto editor = [form](const QString &key, const QString &title, const Choices &choices) {
+        auto *edit = button(form, Settings::tr("Customize…"), title);
         edit->setObjectName(key);
         QStringList names;
         for (const auto &choice : choices)
             names << choice.second;
-        edit->setAccessibleDescription(names.join(", "));
-        QObject::connect(edit, &QPushButton::clicked, edit, [edit, &store, key, title, choices, defaults] {
-            editOrder(store, edit->window(), key, title, choices, defaults);
-        });
+        edit->setAccessibleDescription(edit->toolTip() + " " + names.join(", "));
+        return edit;
     };
-    editor("sidebarOrder", Settings::tr("Sidebar links"), destinations, {});
-    editor("homeSections", Settings::tr("Home sections"),
-           {{"continueWatching", Settings::tr("Continue watching")}, {"topics", Settings::tr("Topics")},
-            {"feed", Settings::tr("Feed")}, {"local-feed", Settings::tr("On-device feed")},
-            {"offline", Settings::tr("Offline videos")}}, {"topics"});
+    auto *sidebar = editor("sidebarOrder", Settings::tr("Sidebar links"), destinations);
+    QObject::connect(sidebar, &QPushButton::clicked, sidebar, [sidebar, &store, destinations] {
+        editOrder(store, sidebar->window(), "sidebarOrder", Settings::tr("Sidebar links"), destinations, {});
+    });
+    auto *home = editor("homeSections", Settings::tr("Home sections"), homeChoices());
+    QObject::connect(home, &QPushButton::clicked, home, [home, &app] {
+        Settings::customizeHome(app, home->window());
+    });
     const Choices music{{"onRepeat", Settings::tr("On repeat")}, {"rediscover", Settings::tr("Rediscover")},
                         {"timeOfDay", Settings::tr("For this time of day")}, {"dailyMixes", Settings::tr("Daily mixes")},
                         {"playlists", Settings::tr("Playlist shortcuts")}};
     const auto defaultMusic = identifiers(music);
-    editor("musicSections", Settings::tr("Music sections"), music, defaultMusic);
+    auto *sections = editor("musicSections", Settings::tr("Music sections"), music);
+    QObject::connect(sections, &QPushButton::clicked, sections, [sections, &store, music, defaultMusic] {
+        editOrder(store, sections->window(), "musicSections", Settings::tr("Music sections"), music, defaultMusic);
+    });
     auto *playlists = button(form, Settings::tr("Playlist shortcuts"), Settings::tr("Choose playlists…"));
     playlists->setObjectName("musicPlaylistShortcuts");
     const auto updatePlaylists = [playlists, &store, defaultMusic] {
@@ -483,6 +519,7 @@ QString searchText(QWidget *widget) {
 struct SearchRow {
     int first;
     int last;
+    QWidget *field;
     QString text;
 };
 
@@ -491,15 +528,16 @@ struct SearchCard {
     QList<SearchRow> rows;
 };
 
-void bindSearch(QLineEdit *search, QWidget *content, QLabel *empty, QPushButton *version) {
+void bindSearch(QLineEdit *search, QComboBox *category, QScrollArea *results, QLabel *empty) {
     QList<SearchCard> cards;
-    for (auto *panel : content->findChildren<QFrame *>("settingsCard")) {
+    for (auto *panel : results->widget()->findChildren<QFrame *>("settingsCard")) {
         auto *form = qobject_cast<QFormLayout *>(panel->layout());
         auto widget = [form](int row, QFormLayout::ItemRole role) {
             auto *item = form->itemAt(row, role);
             return item ? item->widget() : nullptr;
         };
         auto heading = searchText(widget(0, QFormLayout::SpanningRole));
+        category->addItem(heading);
         SearchCard card{form, {}};
         for (int row = 1; row < form->rowCount(); ++row) {
             auto *label = widget(row, QFormLayout::LabelRole);
@@ -511,14 +549,16 @@ void bindSearch(QLineEdit *search, QWidget *content, QLabel *empty, QPushButton 
                 card.rows.last().last = row;
                 card.rows.last().text += " " + hint->text();
             } else {
-                card.rows.append({row, row, heading + " " + searchText(label) + " " + searchText(field)});
+                card.rows.append({row, row, field, heading + " " + searchText(label) + " " + searchText(field)});
             }
         }
         cards.append(card);
     }
     auto *escape = new QShortcut(Qt::Key_Escape, search, [search] { search->clear(); }, Qt::WidgetShortcut);
     escape->setEnabled(false);
-    QObject::connect(search, &QLineEdit::textChanged, search, [cards, empty, version, escape](const QString &text) {
+    const auto filter = [cards, empty, results, escape](int section, const QString &text) {
+        results->horizontalScrollBar()->setValue(0);
+        results->verticalScrollBar()->setValue(0);
         escape->setEnabled(!text.isEmpty());
         const auto terms = text.simplified().split(' ', Qt::SkipEmptyParts);
         auto matches = [&terms](const QString &entry) {
@@ -526,9 +566,13 @@ void bindSearch(QLineEdit *search, QWidget *content, QLabel *empty, QPushButton 
                 return entry.contains(term, Qt::CaseInsensitive);
             });
         };
-        bool any = matches(version->text());
-        version->setVisible(any);
-        for (const auto &card : cards) {
+        bool any = false;
+        for (int index = 0; index < cards.size(); ++index) {
+            const auto &card = cards.at(index);
+            if (section && section != index + 1) {
+                card.form->parentWidget()->hide();
+                continue;
+            }
             bool visible = false;
             for (const auto &row : card.rows) {
                 const bool match = matches(row.text);
@@ -540,6 +584,28 @@ void bindSearch(QLineEdit *search, QWidget *content, QLabel *empty, QPushButton 
             any |= visible;
         }
         empty->setVisible(!any);
+    };
+    QObject::connect(search, &QLineEdit::textChanged, search, [category, filter](const QString &text) {
+        const QSignalBlocker blocker(category);
+        category->setCurrentIndex(0);
+        filter(0, text);
+    });
+    QObject::connect(category, &QComboBox::currentIndexChanged, search, [search, filter](int index) {
+        const QSignalBlocker blocker(search);
+        search->clear();
+        filter(index, {});
+    });
+    QObject::connect(search, &QLineEdit::returnPressed, results, [cards, results] {
+        for (const auto &card : cards) {
+            for (const auto &row : card.rows) {
+                auto *field = row.field;
+                if (field && field->isVisible() && field->isEnabled() && (field->focusPolicy() & Qt::TabFocus)) {
+                    field->setFocus(Qt::TabFocusReason);
+                    results->ensureWidgetVisible(field);
+                    return;
+                }
+            }
+        }
     });
 }
 
@@ -558,26 +624,51 @@ QList<QPair<QString, QString>> countries() {
 
 }
 
-Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
+Settings::Settings(App &app, QWidget *parent) : QWidget(parent) {
     auto &store = app.store();
     setObjectName("settingsPage");
-    setFrameShape(QFrame::NoFrame);
-    setWidgetResizable(true);
-    setBackgroundRole(QPalette::Window);
-    auto *content = new QWidget;
-    content->setMaximumWidth(896);
-    auto *layout = new QVBoxLayout(content);
-    layout->setContentsMargins(24, 16, 24, 28);
-    layout->setSpacing(14);
+    auto *row = new QHBoxLayout(this);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(0);
+    auto *page = new QVBoxLayout;
+    row->addStretch();
+    row->addLayout(page, 1);
+    row->addStretch();
+    page->setSpacing(0);
+    auto *header = new QWidget;
+    header->setMaximumWidth(896);
+    constexpr int gutter = 20;
+    auto *toolbar = new QHBoxLayout(header);
+    toolbar->setContentsMargins(gutter, 16, gutter, 18);
+    toolbar->setSpacing(12);
     auto *title = new QLabel(tr("Settings"));
     title->setObjectName("title");
-    layout->addWidget(title);
+    toolbar->addWidget(title);
+    auto *category = new QComboBox;
+    category->setObjectName("settingsCategory");
+    category->setAccessibleName(tr("Settings category"));
+    category->addItem(tr("All sections"));
+    category->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    category->setMinimumContentsLength(10);
+    toolbar->addWidget(category, 1);
     search_ = new QLineEdit;
     search_->setObjectName("settingsSearch");
     search_->setAccessibleName(tr("Search settings"));
     search_->setPlaceholderText(tr("Search settings"));
     search_->setClearButtonEnabled(true);
-    layout->addWidget(search_);
+    toolbar->addWidget(search_, 1);
+    page->addWidget(header);
+    auto *results = new QScrollArea;
+    results->setObjectName("settingsResults");
+    results->setMaximumWidth(header->maximumWidth());
+    results->setFrameShape(QFrame::NoFrame);
+    results->setWidgetResizable(true);
+    results->setBackgroundRole(QPalette::Window);
+    page->addWidget(results, 1);
+    auto *content = new QWidget;
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(gutter, 0, gutter, 28);
+    layout->setSpacing(18);
     auto *empty = new QLabel(tr("No matching settings"));
     empty->setObjectName("noMatchingSettings");
     empty->setWordWrap(true);
@@ -588,18 +679,18 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
             this, &Settings::profilesRequested);
     connect(button(account, tr("Servers and sign-in"), tr("Manage instances")), &QPushButton::clicked,
             &app, &App::accountsRequested);
-    connect(button(account, tr("Backup and restore"), tr("Import or export")), &QPushButton::clicked,
+    connect(button(account, tr("Import or export"), tr("Backup and restore")), &QPushButton::clicked,
             &app, &App::transferRequested);
     connect(button(account, tr("TV and devices"), tr("Cast or pair")), &QPushButton::clicked,
             &app, &App::castRequested);
 
-    auto service = [this, &app](QFormLayout *form, const QString &label, const QString &text, const QString &id) {
-        auto *action = button(form, label, text);
+    auto service = [this, &app](QFormLayout *form, const QString &description, const QString &text, const QString &id) {
+        auto *action = button(form, description, text);
         action->setObjectName(id);
         connect(action, &QPushButton::clicked, this, [&app, id] { emit app.windowRequested(id); });
         return action;
     };
-    service(account, tr("Playback sync"), tr("Configure WebDAV"), "playback-sync");
+    service(account, tr("Configure WebDAV"), tr("Playback sync"), "playback-sync");
 
     auto *appearance = section(layout, tr("Appearance"));
     languageChoice(appearance, app);
@@ -615,6 +706,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     updateBlack();
     choice(appearance, store, "palette", tr("Colors"),
            {{"purple", tr("Classic purple")}, {"neutral", tr("Neutral")}, {"gruvbox", tr("Gruvbox")}}, "purple");
+    toggle(appearance, store, "reduceMotion", tr("Reduce motion"), false);
     auto *thumbnails = toggle(appearance, store, "showThumbnails", tr("Show thumbnails and artwork"), true);
     auto *catalog = choice(appearance, store, "catalogLayout", tr("Catalog layout"),
                            {{"auto", tr("Automatic")}, {"grid", tr("Grid")}, {"list", tr("List")}}, "auto");
@@ -622,7 +714,12 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     connect(thumbnails, &QCheckBox::toggled, catalog, &QComboBox::setEnabled);
     choice(appearance, store, "catalogDensity", tr("Catalog item size"),
            {{"compact", tr("Compact")}, {"standard", tr("Standard")}, {"large", tr("Large")}}, "standard");
-    toggle(appearance, store, "showComments", tr("Show comments"), true);
+    auto *comments = toggle(appearance, store, "showComments", tr("Show comments"), true);
+    auto *cover = toggle(appearance, store, "hideCommentsByDefault", tr("Hide comments by default"), false);
+    cover->setToolTip(tr("Prevent spoilers by covering comments until you reveal them."));
+    cover->setAccessibleDescription(cover->toolTip());
+    cover->setEnabled(comments->isChecked());
+    connect(comments, &QCheckBox::toggled, cover, &QWidget::setEnabled);
     toggle(appearance, store, "showRelated", tr("Show related videos"), true);
     connect(button(appearance, tr("Keyboard"), tr("Show shortcuts")), &QPushButton::clicked,
             this, &Settings::shortcutsRequested);
@@ -650,7 +747,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     voiceHint->setWordWrap(true);
     voiceHint->setObjectName("muted");
     privacy->addRow(voiceHint);
-    connect(button(privacy, tr("Recent searches"), tr("View or clear")), &QPushButton::clicked,
+    connect(button(privacy, tr("View or clear"), tr("Recent searches")), &QPushButton::clicked,
             this, [this] { emit collectionRequested("search-history"); });
 
     service(privacy, tr("Music history"), tr("Listening statistics…"), "music-stats");
@@ -667,10 +764,11 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     auto *playback = section(layout, tr("Playback"));
     auto *lyrics = service(playback, tr("Music"), tr("Compact lyrics…"), "compact-lyrics");
     lyrics->setToolTip(tr("Open a floating lyrics window. Unavailable in incognito mode."));
-    lyrics->setAccessibleDescription(lyrics->toolTip());
+    lyrics->setAccessibleDescription(lyrics->accessibleDescription() + " · " + lyrics->toolTip());
     lyrics->setDisabled(incognito->isChecked());
     connect(incognito, &QCheckBox::toggled, lyrics, &QPushButton::setDisabled);
     toggle(playback, store, "resumePlayback", tr("Resume where I left off"), true);
+    videoSkipControls(playback, store);
     toggle(playback, store, "autoplayVideoOnLoad", tr("Play videos when opened"), true);
     toggle(playback, store, "autoplayNext", tr("Play the next item in the queue"), true);
     toggle(playback, store, "autoplayRecommendations", tr("Autoplay recommendations after the queue"), false);
@@ -686,10 +784,10 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     service(playback, tr("Optional video services"), tr("DeArrow and dislikes…"), "watch-services");
 
     auto *discovery = section(layout, tr("Recommendations"));
-    auto *filters = button(discovery, tr("Video filters"), tr("Manage filters"));
+    auto *filters = button(discovery, tr("Manage filters"), tr("Video filters"));
     filters->setObjectName("manageFilters");
     connect(filters, &QPushButton::clicked, this, [this, &store] { showFilterSettings(store, window()); });
-    auto *community = button(discovery, tr("AI content filters"), tr("Community lists…"));
+    auto *community = button(discovery, tr("Community lists…"), tr("AI content filters"));
     community->setObjectName("communityFilters");
     connect(community, &QPushButton::clicked, &CommunityServices::forApp(app), &CommunityServices::settingsRequested);
     auto *communityHint = new QLabel(tr("Label or hide channels listed by AiSList or Flow’s AI music list."));
@@ -698,7 +796,7 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     communityHint->setObjectName("muted");
     discovery->addRow(communityHint);
     toggle(discovery, store, "recommendations", tr("Personalize recommendations from my activity"), true);
-    service(discovery, tr("Local recommendations"), tr("Manage preferences…"), "recommendation-settings");
+    service(discovery, tr("Manage preferences…"), tr("Local recommendations"), "recommendation-settings");
     toggle(discovery, store, "hideShorts", tr("Hide short videos"), false);
     toggle(discovery, store, "hideLive", tr("Hide live streams"), false);
     static const auto regions = countries();
@@ -714,9 +812,9 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     interests(discovery, store, "musicInterests", tr("Music interests"));
 
     interests(discovery, store, "blockedTopics", tr("Blocked topics"));
-    connect(button(discovery, tr("Hidden items"), tr("Manage items")), &QPushButton::clicked,
+    connect(button(discovery, tr("Manage items"), tr("Hidden items")), &QPushButton::clicked,
             this, [this] { emit collectionRequested("hidden"); });
-    connect(button(discovery, tr("Blocked channels"), tr("Manage channels")), &QPushButton::clicked,
+    connect(button(discovery, tr("Manage channels"), tr("Blocked channels")), &QPushButton::clicked,
             this, [this] { emit collectionRequested("blockedChannels"); });
 
     discoverySearches(layout, store);
@@ -731,16 +829,19 @@ Settings::Settings(App &app, QWidget *parent) : QScrollArea(parent) {
     auto *version = new QPushButton(tr("About Videre · %1 · Licenses").arg(QStringLiteral(VIDERE_VERSION)));
     version->setFlat(true);
     connect(version, &QPushButton::clicked, this, [this] { about(window()); });
-    layout->addWidget(version, 0, Qt::AlignLeft);
+    support->addRow(version);
     layout->addStretch();
-    setWidget(content);
-    bindSearch(search_, content, empty, version);
+    results->setWidget(content);
+    bindSearch(search_, category, results, empty);
+}
+
+void Settings::customizeHome(App &app, QWidget *parent) {
+    editOrder(app.store(), parent, "homeSections", tr("Home sections"), homeChoices(), defaultHomeSections());
 }
 
 void Settings::focusSearch() {
     search_->setFocus(Qt::ShortcutFocusReason);
     search_->selectAll();
-    ensureWidgetVisible(search_);
 }
 
 }

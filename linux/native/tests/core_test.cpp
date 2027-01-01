@@ -2,6 +2,7 @@
 #include "core/community.h"
 #include "core/discovery.h"
 #include "core/durable.h"
+#include "core/seek_step.h"
 #include "core/sources.h"
 
 #include <QElapsedTimer>
@@ -12,6 +13,7 @@
 #include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QTest>
+#include <limits>
 
 using namespace videre;
 
@@ -1021,7 +1023,9 @@ private slots:
         auto cue = a;
         cue.extra["cuePath"] = s.dir.filePath("disc.cue");
         s.app.playQueue({a, cue, a});
+        const auto snapshot = s.app.queue();
         QTRY_COMPARE(play.size(), 1);
+        QVERIFY(s.app.queue().constData() == snapshot.constData());
         s.advance(2000);
         s.app.replaceLocalFile(a.url, b);
         QCOMPARE(s.app.queue().at(0).url, b.url);
@@ -1052,6 +1056,202 @@ private slots:
         QCOMPARE(s.app.queue().at(1).url, renamed.url);
         QCOMPARE(s.app.queue().at(2).url, old.url);
         QCOMPARE(s.app.state().item.url, old.url);
+    }
+
+    void playbackPublishesOneCoherentQueueChange() {
+        QStringList selections;
+        Session s;
+        s.allowRemote();
+        QSignalSpy starts(&s.app, &App::playRequested);
+        connect(&s.app, &App::queueChanged, this, [&] {
+            const auto &queue = s.app.queue();
+            QCOMPARE(s.app.state().status, PlaybackStatus::Loading);
+            QCOMPARE(queue.value(s.app.currentIndex()).key(), s.app.state().item.key());
+            selections.append(s.app.state().item.id);
+        });
+        s.app.play(video("first"));
+        s.app.playQueue({video("next"), catalogSong(), video("last")}, 1);
+        QTRY_COMPARE(starts.size(), 1);
+        s.advance(4500);
+        s.app.removeAt(1);
+        QCOMPARE(s.store.progress(catalogSong()), 4500);
+        QTRY_COMPARE(starts.size(), 2);
+        QCOMPARE(selections, QStringList({"first", catalogSong().id, "last"}));
+    }
+
+    void resolvingDuringLoadNotificationStillOpensPlayer() {
+        for (bool fromQueue : {true, false}) {
+            Session s;
+            s.allowRemote();
+            QSignalSpy starts(&s.app, &App::playRequested);
+            QSignalSpy navigations(&s.app, &App::navigationRequested);
+            QSignalSpy states(&s.app, &App::stateChanged);
+            connect(&s.app, &App::playRequested, &s.app, [&] { s.advance(0); });
+            auto resolve = [] { QCoreApplication::processEvents(); };
+            if (fromQueue)
+                connect(&s.app, &App::queueChanged, &s.app, resolve, Qt::SingleShotConnection);
+            else
+                connect(&s.app, &App::stateChanged, &s.app, resolve, Qt::SingleShotConnection);
+            s.app.play(video("nested"));
+            QCOMPARE(starts.size(), 1);
+            QCOMPARE(navigations.size(), 1);
+            QCOMPARE(navigations.first().first().value<Page>(), Page::Player);
+            QCOMPARE(navigations.first().at(1).value<MediaItem>().id, "nested");
+            QCOMPARE(states.size(), fromQueue ? 1 : 2);
+            QCOMPARE(states.last().first().value<PlayerState>().status, PlaybackStatus::Playing);
+        }
+    }
+
+    void changingProfileOnPlaybackErrorSuppressesStaleNotice_data() {
+        QTest::addColumn<QString>("event");
+        QTest::newRow("resolver error") << QStringLiteral("resolve");
+        QTest::newRow("player error") << QStringLiteral("play");
+        QTest::newRow("saving position") << QStringLiteral("progress");
+    }
+
+    void changingProfileOnPlaybackErrorSuppressesStaleNotice() {
+        QFETCH(QString, event);
+        Session s;
+        const auto other = s.store.addProfile("Other");
+        QSignalSpy notices(&s.app, &App::notification);
+        QSignalSpy positions(&PlaybackSources::forApp(s.app), &PlaybackSources::progressRecorded);
+        if (event == "progress") {
+            connect(&PlaybackSources::forApp(s.app), &PlaybackSources::progressRecorded, &s.app, [&] {
+                QVERIFY(s.store.switchProfile(other));
+            }, Qt::SingleShotConnection);
+        } else {
+            connect(&s.app, &App::stateChanged, &s.app, [&](const PlayerState &state) {
+                if (state.status == PlaybackStatus::Error)
+                    QVERIFY(s.store.switchProfile(other));
+            });
+        }
+        if (event == "resolve") {
+            connect(&s.app, &App::resolveRequested, &s.app, [&](quint64 id) {
+                Source source;
+                source.error = "Unable to resolve";
+                emit s.app.resolved(id, source);
+            });
+        } else {
+            s.allowRemote();
+            connect(&s.app, &App::playRequested, &s.app, [&] {
+                s.advance(1200);
+                auto state = s.app.state();
+                state.error = "Unable to play";
+                state.status = PlaybackStatus::Error;
+                s.app.updateState(state);
+            });
+        }
+        s.app.play(video("previous"));
+        QCoreApplication::processEvents();
+        QCOMPARE(s.store.profileId(), other);
+        QVERIFY(notices.isEmpty());
+        QCOMPARE(positions.size(), event == "resolve" ? 0 : 1);
+    }
+
+    void changingProfileDuringLoadRetiresThePreviousRequest_data() {
+        QTest::addColumn<QString>("event");
+        QTest::newRow("queue changed") << QStringLiteral("queue");
+        QTest::newRow("loading state") << QStringLiteral("loading");
+        QTest::newRow("saved position") << QStringLiteral("queueIndex");
+        QTest::newRow("stop previous") << QStringLiteral("stop");
+        QTest::newRow("cancel previous") << QStringLiteral("cancel");
+    }
+
+    void changingProfileDuringLoadRetiresThePreviousRequest() {
+        QFETCH(QString, event);
+        Session s;
+        const auto first = s.store.profileId();
+        const auto other = s.store.addProfile("Other");
+        s.store.replace("playbackQueue", {video("intro"), video("previous")});
+        s.store.setSetting("queueIndex", 0);
+        QVERIFY(s.store.switchProfile(other));
+        s.store.replace("playbackQueue", {catalogSong()});
+        QVERIFY(s.store.switchProfile(first));
+        if (event == "stop" || event == "cancel")
+            s.app.playIndex(0);
+        QSignalSpy navigations(&s.app, &App::navigationRequested);
+        QSignalSpy resolves(&s.app, &App::resolveRequested);
+        auto switchProfile = [&] { QVERIFY(s.store.switchProfile(other)); };
+        if (event == "queue")
+            connect(&s.app, &App::queueChanged, &s.app, switchProfile, Qt::SingleShotConnection);
+        else if (event == "loading")
+            connect(&s.app, &App::stateChanged, &s.app, switchProfile, Qt::SingleShotConnection);
+        else if (event == "stop")
+            connect(&s.app, &App::stopRequested, &s.app, switchProfile, Qt::SingleShotConnection);
+        else if (event == "cancel")
+            connect(&s.app, &App::cancelRequested, &s.app, switchProfile, Qt::SingleShotConnection);
+        else
+            connect(&s.store, &Store::settingChanged, &s.app, [&](const QString &key) {
+                if (key == "queueIndex")
+                    switchProfile();
+            }, Qt::SingleShotConnection);
+        s.app.playIndex(1);
+        QCoreApplication::processEvents();
+        QCOMPARE(s.store.profileId(), other);
+        QCOMPARE(s.app.queue().size(), 1);
+        QCOMPARE(s.app.queue().first().key(), catalogSong().key());
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QVERIFY(resolves.isEmpty());
+        QVERIFY(navigations.isEmpty());
+    }
+
+    void changingProfileInPlaybackCallbacksKeepsRestoredQueue_data() {
+        QTest::addColumn<bool>("finishing");
+        QTest::newRow("resolved duration") << false;
+        QTest::newRow("completed playback") << true;
+    }
+
+    void changingProfileInPlaybackCallbacksKeepsRestoredQueue() {
+        QFETCH(bool, finishing);
+        Session s;
+        const auto first = s.store.profileId();
+        const auto other = s.store.addProfile("Other");
+        QVERIFY(s.store.switchProfile(other));
+        s.store.replace("playbackQueue", {catalogSong(), video("later")});
+        QVERIFY(s.store.switchProfile(first));
+        auto &sources = PlaybackSources::forApp(s.app);
+        auto selected = video("previous");
+        selected.durationMs = 0;
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        s.app.play(selected);
+        QTRY_COMPARE(requests.size(), 1);
+        if (!finishing)
+            sources.syncedPosition = [&](const MediaItem &) -> std::optional<qint64> {
+                s.store.switchProfile(other);
+                return 1250;
+            };
+        Source source;
+        source.url = QUrl("http://127.0.0.1/stream");
+        source.item = video("previous");
+        QSignalSpy starts(&s.app, &App::playRequested);
+        emit s.app.resolved(requests.takeFirst().first().toULongLong(), source);
+        if (finishing) {
+            QCOMPARE(starts.size(), 1);
+            starts.clear();
+            auto playing = s.app.state();
+            playing.status = PlaybackStatus::Playing;
+            playing.durationMs = source.item.durationMs;
+            playing.positionMs = 1200;
+            s.app.updateState(playing);
+            connect(&sources, &PlaybackSources::progressRecorded, &s.app, [&] {
+                QVERIFY(s.store.switchProfile(other));
+            }, Qt::SingleShotConnection);
+            s.app.finished();
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(s.store.profileId(), other);
+        QCOMPARE(s.app.currentIndex(), 0);
+        QCOMPARE(s.app.queue().at(0).key(), catalogSong().key());
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QVERIFY(starts.isEmpty());
+        QVERIFY(requests.isEmpty());
+        if (finishing) {
+            QVERIFY(s.store.switchProfile(first));
+            QCOMPARE(s.store.progress(source.item), 0);
+            const auto history = s.store.items("history");
+            QCOMPARE(history.size(), 1);
+            QCOMPARE(history.first().extra["positionMs"].toInteger(), source.item.durationMs);
+        }
     }
 
     void queueSelectionAndRowsBecomeVisibleTogether() {
@@ -1147,6 +1347,27 @@ private slots:
         s.app.enqueue(video("after"));
         s.app.removeAt(0);
         QTRY_COMPARE(s.store.items("playbackQueue").value(0).id, "after");
+    }
+
+    void runtimeOnlyResolutionUpdatesSharedQueue() {
+        Session s;
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        QSignalSpy starts(&s.app, &App::playRequested);
+        const auto selected = video("selected");
+        s.app.playQueue({video("first"), selected}, 1);
+        const auto snapshot = s.app.queue();
+        QTRY_COMPARE(requests.size(), 1);
+        Source source;
+        source.item = selected;
+        source.item.extra["captions"] = QJsonArray{QJsonObject{{"label", "English"}}};
+        source.url = QUrl("https://example.invalid/video");
+        QCOMPARE(storedPlaybackItem(selected).toJson(), storedPlaybackItem(source.item).toJson());
+        emit s.app.resolved(requests.first().first().toULongLong(), source);
+        QCOMPARE(starts.size(), 1);
+        QVERIFY(s.app.queue().constData() != snapshot.constData());
+        QCOMPARE(snapshot.at(1).toJson(), selected.toJson());
+        QCOMPARE(s.app.queue().at(1).toJson(), source.item.toJson());
+        QCOMPARE(s.app.state().item.toJson(), source.item.toJson());
     }
 
     void lateResolutionUpdatesOnlyTheStoredPlaybackOrigin() {
@@ -1294,6 +1515,160 @@ private slots:
         QCOMPARE(restored.queue().at(1).id, song.id);
         QCOMPARE(restored.queue().last().id, song.id);
         QCOMPARE(restored.state().item.id, song.id);
+    }
+
+    void videoSeekStepsBeforeDecoderAcknowledgement() {
+        Session s;
+        PlayerState state;
+        state.item = video("first");
+        state.status = PlaybackStatus::Paused;
+        state.seekable = state.hasVideo = true;
+        state.positionMs = 40000;
+        state.durationMs = state.item.durationMs = 120000;
+        s.app.updateState(state);
+        QSignalSpy seeks(&s.app, &App::seekRequested);
+        QCOMPARE(seekStepSeconds(s.app, true), 10);
+        seekStep(s.app, true);
+        seekStep(s.app, true);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.size(), 3);
+        QCOMPARE(seeks.takeFirst().first().toLongLong(), 50000);
+        QCOMPARE(seeks.takeFirst().first().toLongLong(), 61000);
+        QCOMPARE(seeks.takeFirst().first().toLongLong(), 73000);
+
+        state.item.id = "second";
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        seekStep(s.app, false);
+        QCOMPARE(seeks.size(), 2);
+        QCOMPARE(seeks.takeFirst().first().toLongLong(), 50000);
+        QCOMPARE(seeks.takeFirst().first().toLongLong(), 40000);
+
+        state.item.id = "playing";
+        state.status = PlaybackStatus::Playing;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        state.positionMs = 50000;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        seekStep(s.app, false);
+        state.volume = 0.75;
+        s.app.updateState(state);
+        state.positionMs = 61000;
+        s.app.updateState(state);
+        seekStep(s.app, false);
+        QCOMPARE(seeks.size(), 4);
+        QCOMPARE(seeks.at(0).first().toLongLong(), 50000);
+        QCOMPARE(seeks.at(1).first().toLongLong(), 61000);
+        QCOMPARE(seeks.at(2).first().toLongLong(), 51000);
+        QCOMPARE(seeks.at(3).first().toLongLong(), 40000);
+    }
+
+    void videoSeekStepResets() {
+        Session s;
+        PlayerState state;
+        state.item = video("local");
+        state.item.kind = Kind::LocalVideo;
+        state.status = PlaybackStatus::Paused;
+        state.seekable = state.hasVideo = true;
+        state.positionMs = 40000;
+        state.durationMs = state.item.durationMs = 120000;
+        s.app.updateState(state);
+        QSignalSpy seeks(&s.app, &App::seekRequested);
+        seekStep(s.app, true);
+        state.seekable = false;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.size(), 1);
+        state.seekable = true;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.size(), 2);
+        QCOMPARE(seeks.last().first().toLongLong(), 50000);
+
+        emit s.app.seekRequested(20000);
+        state.positionMs = 20000;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.last().first().toLongLong(), 30000);
+        s.store.setSetting("skipStep", 15);
+        seekStep(s.app, true);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.last().first().toLongLong(), 52000);
+        s.store.setSetting("skipExponentially", false);
+        seekStep(s.app, true);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.last().first().toLongLong(), 50000);
+
+        emit s.app.playRequested({}, 20000);
+        const auto redirect = connect(&s.app, &App::seekRequested, &s.app, [&](qint64 position) {
+            if (position == 35000)
+                emit s.app.seekRequested(10000);
+        });
+        seekStep(s.app, true);
+        disconnect(redirect);
+        state.positionMs = 10000;
+        s.app.updateState(state);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.last().first().toLongLong(), 25000);
+    }
+
+    void seekStepLabelsAndBounds() {
+        Session s;
+        PlayerState state;
+        state.item = video("limits");
+        state.status = PlaybackStatus::Paused;
+        state.seekable = state.hasVideo = true;
+        state.durationMs = std::numeric_limits<qint64>::max();
+        state.positionMs = state.durationMs - 1;
+        s.app.updateState(state);
+        for (int step : {5, 10, 15, 20, 30, 60}) {
+            s.store.setSetting("skipStep", step);
+            QCOMPARE(seekStepSeconds(s.app, false), step);
+            QCOMPARE(seekStepSeconds(s.app, true), step);
+        }
+        QSignalSpy seeks(&s.app, &App::seekRequested);
+        seekStep(s.app, true);
+        QCOMPARE(seeks.size(), 1);
+        QCOMPARE(seeks.last().first().toLongLong(), state.durationMs);
+        state.item.id = "start";
+        state.positionMs = 1;
+        s.app.updateState(state);
+        seekStep(s.app, false);
+        QCOMPARE(seeks.size(), 2);
+        QCOMPARE(seeks.last().first().toLongLong(), 0);
+        s.store.setSetting("skipStep", 13);
+        QCOMPARE(seekStepSeconds(s.app, true), 10);
+    }
+
+    void nonVideoSeekStepsStayFixed() {
+        Session s;
+        s.store.setSetting("skipStep", 60);
+        for (auto kind : {Kind::Episode, Kind::Song, Kind::LocalAudio}) {
+            PlayerState state;
+            state.item.kind = kind;
+            state.status = PlaybackStatus::Paused;
+            state.seekable = true;
+            state.positionMs = 40000;
+            state.durationMs = 120000;
+            s.app.updateState(state);
+            const int back = kind == Kind::Episode ? 15 : 10;
+            const int forward = kind == Kind::Episode ? 30 : 10;
+            QCOMPARE(seekStepSeconds(s.app, false), back);
+            QCOMPARE(seekStepSeconds(s.app, true), forward);
+            QSignalSpy seeks(&s.app, &App::seekRequested);
+            seekStep(s.app, false);
+            state.positionMs -= back * 1000;
+            s.app.updateState(state);
+            seekStep(s.app, false);
+            state.positionMs -= back * 1000;
+            s.app.updateState(state);
+            seekStep(s.app, true);
+            QCOMPARE(seeks.size(), 3);
+            QCOMPARE(seeks.at(0).first().toLongLong(), 40000 - back * 1000);
+            QCOMPARE(seeks.at(1).first().toLongLong(), 40000 - back * 2000);
+            QCOMPARE(seeks.at(2).first().toLongLong(), 40000 - back * 2000 + forward * 1000);
+        }
     }
 
     void queueNavigationKeepsActiveIdentity() {
@@ -1579,6 +1954,30 @@ private slots:
         QVERIFY(saved.extra.value("playedMs").toInteger() < 20000);
     }
 
+    void changingProfileOnStreamFailureCancelsTheRetry() {
+        Session s;
+        const auto other = s.store.addProfile("Other");
+        QSignalSpy requests(&s.app, &App::resolveRequested);
+        Source source;
+        source.item = catalogSong();
+        source.url = QUrl("http://127.0.0.1/stream");
+        source.instanceId = "source";
+        source.retryable = [] { return true; };
+        s.app.play(source.item);
+        QTRY_COMPARE(requests.size(), 1);
+        emit s.app.resolved(requests.takeFirst().first().toULongLong(), source);
+        s.advance(1200);
+        connect(&s.app, &App::stopRequested, &s.app, [&] {
+            QVERIFY(s.store.switchProfile(other));
+        }, Qt::SingleShotConnection);
+        s.advance(1250, PlaybackStatus::Error);
+        QCoreApplication::processEvents();
+        QCOMPARE(s.store.profileId(), other);
+        QVERIFY(s.app.queue().isEmpty());
+        QCOMPARE(s.app.state().status, PlaybackStatus::Stopped);
+        QVERIFY(requests.isEmpty());
+    }
+
     void onlyTransientPublicStreamFailureAdvancesToBackup() {
         Session s;
         QSignalSpy requests(&s.app, &App::resolveRequested);
@@ -1643,6 +2042,112 @@ private slots:
             return CommunityView{false, {"Label"}};
         };
         QVERIFY(!s.app.recommend({candidate}, 1).isEmpty());
+    }
+
+    void lateRelatedOnlyUpdatesActivePlayback_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const char *scenario : {"playing", "paused", "loading", "ended", "profile", "replay",
+                                     "incognito", "cleared", "hidden", "history", "personalization", "malformed",
+                                     "unleased", "restricted", "wrong instance", "wrong item", "wrong stream",
+                                     "explicit empty", "existing"})
+            QTest::newRow(scenario) << QString(scenario);
+    }
+
+    void lateRelatedOnlyUpdatesActivePlayback() {
+        QFETCH(QString, scenario);
+        Session s;
+        auto current = video("abcdefghijk");
+        current.isPublic = true;
+        current.instanceId = "fixture";
+        auto next = current;
+        next.id = "0123456789a";
+        if (scenario == "restricted")
+            current.extra["authenticated"] = true;
+        connect(&s.app, &App::resolveRequested, &s.app, [&](quint64 id, const MediaItem &item) {
+            Source source;
+            source.item = item;
+            source.url = QUrl("http://127.0.0.1/stream");
+            source.instanceId = item.instanceId;
+            if (scenario != "unleased")
+                source.lease = std::make_shared<int>(1);
+            if (scenario == "explicit empty")
+                source.extra["recommendations"] = QJsonArray{};
+            if (scenario == "existing")
+                source.extra["recommendations"] = QJsonArray{video("original").toJson()};
+            emit s.app.resolved(id, source);
+        });
+        s.app.play(current);
+        QTRY_VERIFY(!s.app.source().url.isEmpty());
+        auto snapshot = s.app.source();
+        if (scenario != "loading")
+            s.advance(1234);
+        if (scenario == "replay" || scenario == "profile") {
+            if (scenario == "profile")
+                QVERIFY(s.store.switchProfile(s.store.addProfile("Other")));
+            s.app.play(current);
+            QTRY_VERIFY(s.app.source().lease && s.app.source().lease != snapshot.lease);
+            s.advance(1234);
+        } else if (scenario == "paused") {
+            s.advance(1234, PlaybackStatus::Paused);
+        } else if (scenario == "incognito") {
+            s.store.setSetting("incognito", true);
+            s.store.setSetting("incognito", false);
+        } else if (scenario == "cleared") {
+            s.store.save("playbackQueue", current);
+            s.store.clear("playbackQueue");
+            QVERIFY(!s.app.canSaveQueue());
+        } else if (scenario == "hidden") {
+            s.store.setSetting("showRelated", false);
+        } else if (scenario == "history") {
+            s.store.setSetting("rememberHistory", false);
+        } else if (scenario == "personalization") {
+            s.store.setSetting("recommendations", false);
+        } else if (scenario == "malformed") {
+            s.store.setSetting("showRelated", QString("true"));
+        } else if (scenario == "ended") {
+            s.app.finished(false);
+        } else if (scenario == "wrong instance") {
+            snapshot.instanceId = "other";
+        } else if (scenario == "wrong item") {
+            snapshot.item.id = next.id;
+        } else if (scenario == "wrong stream") {
+            snapshot.url.setPath("/other");
+        }
+        const bool allowed = scenario == "playing" || scenario == "paused";
+        const bool stale = scenario == "replay" || scenario == "profile" || scenario.startsWith("wrong ");
+        QCOMPARE(s.app.canSupplyRelated(), allowed || stale);
+        const auto before = s.app.source();
+        const auto position = s.app.state().positionMs;
+        const auto queued = s.app.queue().first().toJson();
+        QSignalSpy changed(&s.app, &App::relatedChanged);
+        QSignalSpy played(&s.app, &App::playRequested);
+        QSignalSpy stopped(&s.app, &App::stopRequested);
+        QSignalSpy state(&s.app, &App::stateChanged);
+        QSignalSpy queue(&s.app, &App::queueChanged);
+        auto restricted = next;
+        restricted.extra["isListed"] = false;
+        auto other = next;
+        other.instanceId = "other";
+        auto file = next;
+        file.url = QUrl::fromLocalFile(s.dir.filePath("video.mp4"));
+        s.app.supplyRelated(snapshot, {current, restricted, other, file});
+        QVERIFY(changed.isEmpty());
+        QCOMPARE(s.app.source().extra, before.extra);
+        s.app.supplyRelated(snapshot, {restricted, next, next});
+        s.app.supplyRelated(snapshot, {next});
+        QCOMPARE(changed.size(), allowed ? 1 : 0);
+        QCOMPARE(s.app.canSupplyRelated(), stale);
+        auto expected = before.extra;
+        if (allowed)
+            expected["recommendations"] = QJsonArray{next.toJson()};
+        QCOMPARE(s.app.source().extra, expected);
+        QVERIFY(played.isEmpty() && stopped.isEmpty() && state.isEmpty() && queue.isEmpty());
+        QCOMPARE(s.app.state().positionMs, position);
+        QCOMPARE(s.app.source().lease, before.lease);
+        QCOMPARE(s.app.source().url, before.url);
+        QCOMPARE(s.app.currentIndex(), 0);
+        QCOMPARE(s.app.queue().size(), 1);
+        QCOMPARE(s.app.queue().first().toJson(), queued);
     }
 
     void shuffleStopsAfterTheLastRecommendation() {

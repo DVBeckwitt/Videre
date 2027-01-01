@@ -11,7 +11,7 @@ import time
 from smoke_linux import APP_ID, SAMPLE_HEIGHT, SAMPLE_WIDTH, has_test_bars, media_session, visible_window
 
 
-NATIVE_TITLE = r"^Videre \(Beta\)$"
+NATIVE_TITLE = r"^Videre$"
 
 
 def wait_for(app, check, description, timeout=20):

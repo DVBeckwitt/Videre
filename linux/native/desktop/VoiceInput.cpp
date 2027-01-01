@@ -1,4 +1,5 @@
 #include "VoiceInput.h"
+#include "Navigation.h"
 #include "core/app.h"
 
 #include <QAbstractButton>
@@ -221,7 +222,7 @@ private:
 
 }
 
-void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, QAbstractButton *music,
+void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, Header *header,
                        SpeechService *service) {
     if (!service)
         service = new SpeechNote(mic);
@@ -234,7 +235,7 @@ void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, QAbstra
         mic->setEnabled(ready);
         mic->setShortcut(ready ? keys : QKeySequence());
     });
-    QObject::connect(mic, &QAbstractButton::clicked, mic, [field, mic, service, music, &app] {
+    QObject::connect(mic, &QAbstractButton::clicked, mic, [field, mic, service, header, &app] {
         auto *dialog = new QDialog(mic);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setObjectName("voiceConsent");
@@ -256,7 +257,7 @@ void installVoiceInput(App &app, QLineEdit *field, QAbstractButton *mic, QAbstra
         QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
         QObject::connect(&app.store(), &Store::profileAboutToChange, dialog, &QDialog::reject);
         QObject::connect(field, &QLineEdit::textChanged, dialog, &QDialog::reject);
-        QObject::connect(music, &QAbstractButton::toggled, dialog, &QDialog::reject);
+        QObject::connect(header, &Header::musicChanged, dialog, &QDialog::reject);
         QObject::connect(dialog, &QDialog::rejected, service, [service, start] {
             if (!start->isEnabled()) {
                 service->cancel();

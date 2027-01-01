@@ -1,8 +1,10 @@
 #include "DiscoveryBar.h"
 #include "Theme.h"
 
+#include <QLayout>
 #include <QMenu>
 #include <QPushButton>
+#include <QScreen>
 #include <QTest>
 
 using namespace videre;
@@ -60,6 +62,59 @@ private slots:
         QVERIFY(bar.isHidden());
     }
 
+    void narrowRowsKeepChoicesReachable_data() {
+        QTest::addColumn<Qt::LayoutDirection>("direction");
+        QTest::newRow("ltr") << Qt::LeftToRight;
+        QTest::newRow("rtl") << Qt::RightToLeft;
+    }
+
+    void narrowRowsKeepChoicesReachable() {
+        QFETCH(Qt::LayoutDirection, direction);
+        DiscoveryBar bar;
+        bar.setLayoutDirection(direction);
+        bar.resize(900, 44);
+        bar.setChoices({"Discover", "Genres", "Top charts"}, 1);
+        bar.show();
+        auto *more = bar.findChild<QPushButton *>("discoveryMore");
+        auto *genres = bar.findChild<QPushButton *>("discoveryChoice-1");
+        QVERIFY(more && genres);
+        QTRY_VERIFY(!more->isVisible());
+        const int naturalWidth = bar.layout()->sizeHint().width();
+        const int normalGap = bar.layout()->spacing();
+        bar.resize(naturalWidth - 1, 44);
+        QTRY_VERIFY(bar.layout()->spacing() < normalGap);
+        QVERIFY(!more->isVisible());
+        for (auto *choice : bar.findChildren<QPushButton *>()) {
+            if (choice == more)
+                continue;
+            QVERIFY(choice->isVisible());
+            QCOMPARE(choice->width(), choice->sizeHint().width());
+            QTRY_VERIFY(bar.rect().contains(choice->geometry()));
+        }
+
+        bar.resize(more->sizeHint().width(), 44);
+        QTRY_VERIFY(more->isVisible());
+        QTRY_COMPARE(more->width(), more->sizeHint().width());
+        QTRY_VERIFY(bar.rect().contains(more->geometry()));
+        QVERIFY(more->accessibleName().contains(genres->accessibleName()));
+        QVERIFY(more->menu()->actions().at(1)->isChecked());
+
+        bar.resize(40, 44);
+        QTRY_COMPARE(more->width(), bar.width());
+        QTRY_VERIFY(bar.rect().contains(more->geometry()));
+        QVERIFY(more->accessibleName().contains(genres->accessibleName()));
+        more->menu()->popup(more->mapToGlobal(more->rect().bottomLeft()));
+        QTRY_VERIFY(more->menu()->isVisible());
+        QCOMPARE(more->menu()->actions().first()->text(), "Discover");
+        QCOMPARE(more->menu()->actions().at(1)->text(), "Genres");
+        more->menu()->close();
+
+        bar.resize(naturalWidth, 44);
+        QTRY_VERIFY(!more->isVisible());
+        QCOMPARE(bar.layout()->spacing(), normalGap);
+        QVERIFY(genres->isVisible() && genres->isChecked());
+    }
+
     void navigatingFromAChoiceCanClearTheBar() {
         DiscoveryBar bar;
         bar.setChoices({"First", "Second"});
@@ -74,6 +129,65 @@ private slots:
         second->click();
         QVERIFY(bar.isHidden());
         QCOMPARE(picked, 1);
+    }
+
+    void unchangedRefreshKeepsOverflowOpenAndUsesCurrentAction() {
+        DiscoveryBar bar;
+        const QStringList labels{"Pop", "Jazz", "Classical", "Electronic", "Afrobeats"};
+        bar.resize(230, 44);
+        bar.setChoices(labels, 0);
+        bar.show();
+        auto *more = bar.findChild<QPushButton *>("discoveryMore");
+        QVERIFY(more && more->isVisible());
+        auto *menu = more->menu();
+        auto *last = menu->actions().last();
+        QVERIFY(last->isVisible());
+        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
+        QTRY_VERIFY(menu->isVisible());
+        menu->setActiveAction(last);
+        bar.chosen = [](int) { QFAIL("Stale handler"); };
+        bar.setChoices(labels, 0);
+        int picked = -1;
+        bar.chosen = [&](int index) { picked = index; };
+        QVERIFY(menu->isVisible());
+        QCOMPARE(menu->activeAction(), last);
+        QTest::keyClick(menu, Qt::Key_Return);
+        QCOMPARE(picked, 4);
+        QVERIFY(last->isChecked());
+        bar.setChoices(labels, 1, {4});
+        QVERIFY(!last->isChecked() && !last->icon().isNull());
+        QVERIFY(menu->actions().at(1)->isChecked());
+        bar.setChoices(labels, 1);
+        QVERIFY(last->icon().isNull());
+        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
+        QTRY_VERIFY(menu->isVisible());
+        bar.setChoices({"Account feed", "RSS feeds"});
+        QVERIFY(!menu->isVisible());
+    }
+
+    void largeOverflowMenuFitsTheScreenAndReachesTheLastChoice() {
+        DiscoveryBar bar;
+        bar.resize(576, 40);
+        QStringList genres;
+        for (int i = 0; i < 65; ++i)
+            genres << QString("Singer-songwriter %1").arg(i);
+        int selected = -1;
+        bar.chosen = [&](int index) { selected = index; };
+        bar.setChoices(genres, 0);
+        bar.show();
+        auto *more = bar.findChild<QPushButton *>("discoveryMore");
+        QVERIFY(more && more->isVisible());
+        auto *menu = more->menu();
+        menu->popup(more->mapToGlobal(more->rect().bottomLeft()));
+        QTRY_VERIFY(menu->isVisible());
+        QVERIFY(menu->screen()->availableGeometry().contains(menu->geometry()));
+        for (auto *action : menu->actions())
+            if (action->isVisible())
+                QTest::keyClick(menu, Qt::Key_Down);
+        QCOMPARE(menu->activeAction(), menu->actions().last());
+        QVERIFY(menu->rect().contains(menu->actionGeometry(menu->activeAction())));
+        QTest::keyClick(menu, Qt::Key_Return);
+        QCOMPARE(selected, 64);
     }
 
     void longTopicsRemainAccessibleWhenNarrow() {

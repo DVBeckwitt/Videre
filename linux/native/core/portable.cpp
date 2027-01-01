@@ -2,6 +2,7 @@
 #include "core/community_rules.h"
 #include "core/durable.h"
 #include "core/music_rule.h"
+#include "core/seek_step.h"
 #include "recommendations/learning.h"
 #include "recommendations/ratings.h"
 
@@ -137,12 +138,15 @@ bool portableSetting(const QString &key, const QJsonValue &value) {
     static const QSet<QString> switches{"rememberHistory", "rememberSearch", "resumePlayback",
         "autoplayNext", "autoplayRecommendations", "sponsorBlock", "muted", "shuffle", "pauseAtZero", "resumeOnRise",
         "compactSidebar", "blackBackground", "closeToTray", "showThumbnails", "showComments", "showRelated", "reduceMotion",
+        "hideCommentsByDefault", "skipExponentially",
         "rememberQueue", "recommendations", "watchLearningEnabled", "musicLearningEnabled", "hideLive", "hideShorts",
         "music-lyrics-multiline", "music-lyrics-trim", "miniPlayerLyrics",
         "localMusicArtwork", "downloadWifiOnly",
         "feedNotifications", "podcastNotifications", "downloadNotifications", "musicHistoryRecordingPaused"};
     if (switches.contains(key))
         return value.isBool();
+    if (key == "skipStep")
+        return validVideoSkipStep(value.toInt());
     if (key == "music-lyrics-text-size")
         return QStringList{"small", "medium", "large"}.contains(value.toString());
     if (key == "music-lyrics-text-alignment")

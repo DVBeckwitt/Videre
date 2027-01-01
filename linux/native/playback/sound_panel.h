@@ -31,6 +31,10 @@ public:
     void setItem(const MediaItem &item);
     void save();
     void selectTiming();
+    bool stableVolume() const;
+    void setStableVolume(bool enabled);
+    bool voiceBoost() const;
+    void setVoiceBoost(bool enabled);
     int pauseAfterMs() const;
     int crossfadeMs() const;
     bool gaplessFor(const MediaItem &next) const;
@@ -43,9 +47,12 @@ signals:
 private:
     void refreshDevices();
     void applyGain();
+    double volumeGain(const MediaItem &item) const;
     double gainFor(const MediaItem &item) const;
     QVector<double> equalizerGains() const;
     void applyTransition();
+    enum class EqualizerPreset { Flat, Bass, Treble };
+    void applyPreset(EqualizerPreset preset);
     void applyEq();
     void applyPitch();
     void changed();
@@ -58,6 +65,7 @@ private:
     QTimer saveTimer_;
     QTabWidget *tabs_;
     QWidget *timing_;
+    QSlider *musicVolume_;
     QDoubleSpinBox *speed_;
     QSpinBox *pitch_;
     QDoubleSpinBox *subDelay_;
@@ -67,6 +75,8 @@ private:
     QDoubleSpinBox *untagged_;
     QComboBox *replay_;
     QCheckBox *silence_;
+    QCheckBox *stableVolume_;
+    QCheckBox *voiceBoost_;
     QCheckBox *enableEq_;
     QComboBox *output_;
     QComboBox *transition_;

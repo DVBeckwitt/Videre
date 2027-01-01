@@ -36,6 +36,7 @@ public:
     bool canToggle(int row) const;
     bool canRetryWithoutSponsorBlock(int row) const;
     MediaItem media(int row) const;
+    MediaItem mediaForAction(int row);
 
     void enqueue(const MediaItem &item);
     void enqueueBatch(const QString &profileId, const Items &items);
@@ -106,7 +107,8 @@ private:
     MediaItem queueRecord(const Job &job, bool resume) const;
     void appendJob(const Job &job);
     void loadProfile();
-    void validateSavedFile(int row);
+    MediaItem verifiedCopy(const Job &job) const;
+    MediaItem validateSavedFile(int row);
     void resolveNext();
     void resolved(quint64 id, const Source &source);
     void startRequest(const QUrl &url, QSet<QUrl> visited = {});

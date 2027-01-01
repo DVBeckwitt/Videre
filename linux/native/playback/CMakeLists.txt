@@ -1,3 +1,4 @@
+find_package(Qt6 6.4 REQUIRED COMPONENTS OpenGL)
 pkg_check_modules(VIDERE_MPV REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(VIDERE_WAVEFORM REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil)
 
@@ -18,7 +19,7 @@ add_library(videre_playback STATIC
   video_surface.cpp video_surface.h
   waveform_slider.cpp waveform_slider.h)
 target_link_libraries(videre_playback PUBLIC videre_core PRIVATE
-  PkgConfig::VIDERE_MPV PkgConfig::VIDERE_WAVEFORM)
+  Qt6::OpenGL PkgConfig::VIDERE_MPV PkgConfig::VIDERE_WAVEFORM)
 
 if(BUILD_TESTING)
   foreach(check crossfade engine waveform video_surface playback queue paired_video sleep_timer segments performance gesture captions)

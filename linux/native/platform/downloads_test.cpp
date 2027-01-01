@@ -3,9 +3,11 @@
 
 #include <QComboBox>
 #include <QCryptographicHash>
+#include <QFileDialog>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSqlQuery>
@@ -13,6 +15,7 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 #include <cstring>
 #include <limits>
@@ -87,6 +90,8 @@ Source progressiveSource(QTcpServer &server, const MediaItem &item, const QByteA
 
 class DownloadsTest : public QObject {
     Q_OBJECT
+
+    enum class CopyProblem { Missing, Truncated, MissingImport, Temporary };
 
 private slots:
     void profileQuota_data() {
@@ -500,8 +505,11 @@ private slots:
         QVERIFY(found.has_value());
         QCOMPARE(found->url, saved.url);
         QCOMPARE(found->description, request.description);
+        QCOMPARE(model->rowCount(), 0);
+        page->show();
         QCOMPARE(model->rowCount(), 1);
         QCOMPARE(model->media(0).description, saved.description);
+        page->hide();
         auto videoEpisode = request;
         videoEpisode.extra["mime"] = "video/mp4";
         QVERIFY(!lookup(videoEpisode));
@@ -533,7 +541,14 @@ private slots:
         QVERIFY(!lookup(request));
     }
 
+    void explicitPlaybackChecksStoredSize_data() {
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("loaded") << false;
+        QTest::newRow("hidden") << true;
+    }
+
     void explicitPlaybackChecksStoredSize() {
+        QFETCH(bool, hidden);
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         Store store(temp.filePath("store"));
@@ -551,7 +566,8 @@ private slots:
         store.save("history", saved);
         store.save("playbackQueue", saved);
         App app(store);
-        Downloads downloads(app);
+        QWidget page;
+        Downloads downloads(app, hidden ? &page : nullptr);
         QSignalSpy played(&app, &App::playRequested);
         QSignalSpy resolved(&app, &App::resolved);
         QSignalSpy requested(&app, &App::resolveRequested);
@@ -559,6 +575,9 @@ private slots:
         app.playIndex(0);
         QTRY_COMPARE(played.size(), 1);
         QCOMPARE(played.first().first().value<Source>().url, saved.url);
+        store.remove("downloads", saved);
+        QVERIFY(!PlaybackSources::forApp(app).download(saved));
+        store.save("downloads", saved);
         QVERIFY(copy.resize(2));
         app.playIndex(0);
         QTRY_COMPARE(resolved.size(), 2);
@@ -570,6 +589,7 @@ private slots:
         QCOMPARE(app.state().status, PlaybackStatus::Error);
         QCOMPARE(played.size(), 1);
         QCOMPARE(requested.size(), 0);
+        QCOMPARE(downloads.rowCount(), hidden ? 0 : 1);
 
         downloads.enqueue(video());
         QCOMPARE(downloads.state(0), Downloads::State::Failed);
@@ -892,6 +912,44 @@ private slots:
         QVERIFY(!lookup(replaced));
         QCOMPARE(contents(saved.url.toLocalFile()), QByteArray("test"));
         QVERIFY(!QJsonDocument(saved.toJson()).toJson().contains("temporary=1"));
+    }
+
+    void resolvedUploaderKeepsNameAndChannelTogether_data() {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QString>("channel");
+        QTest::addColumn<QString>("expectedChannel");
+        QTest::newRow("missing name") << QString() << QString("stale") << QString("resolved");
+        QTest::newRow("matching name") << QString("Uploader") << QString() << QString("resolved");
+        QTest::newRow("different name") << QString("Other") << QString() << QString();
+        QTest::newRow("existing attribution") << QString("Other") << QString("original") << QString("original");
+    }
+
+    void resolvedUploaderKeepsNameAndChannelTogether() {
+        QFETCH(QString, name);
+        QFETCH(QString, channel);
+        QFETCH(QString, expectedChannel);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        Store store(temp.path());
+        store.setSetting("downloadNotifications", false);
+        App app(store);
+        Downloads downloads(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        auto item = video();
+        item.author = name;
+        item.authorId = channel;
+        item.isPublic = true;
+        downloads.enqueue(item);
+        QTRY_COMPARE(requests.size(), 1);
+        item.author = "Uploader";
+        item.authorId = "resolved";
+        emit app.resolved(requests.first().first().toULongLong(), progressiveSource(server, item, "video"));
+        QTRY_COMPARE(downloads.state(0), Downloads::State::Ready);
+        const auto saved = store.items("downloads").value(0);
+        QCOMPARE(saved.author, name.isEmpty() ? item.author : name);
+        QCOMPARE(saved.authorId, expectedChannel);
     }
 
     void resumeAfterMissingDownloadsDirectory() {
@@ -1411,6 +1469,117 @@ private slots:
         QVERIFY(requests.first().at(1).value<MediaItem>().url.isEmpty());
         QCOMPARE(store.count("downloads"), 0);
         downloads.remove(0);
+    }
+
+    void unavailableCopyUpdatesSelectedActions_data() {
+        QTest::addColumn<QString>("action");
+        QTest::addColumn<CopyProblem>("problem");
+        QTest::newRow("activate") << QString("Return") << CopyProblem::Missing;
+        QTest::newRow("queue") << QString("Add to queue") << CopyProblem::Missing;
+        QTest::newRow("export") << QString("Export…") << CopyProblem::Missing;
+        QTest::newRow("incomplete") << QString("Play") << CopyProblem::Truncated;
+        QTest::newRow("import") << QString("Play") << CopyProblem::MissingImport;
+        QTest::newRow("restored") << QString("Play") << CopyProblem::Temporary;
+    }
+
+    void unavailableCopyUpdatesSelectedActions() {
+        QFETCH(QString, action);
+        QFETCH(CopyProblem, problem);
+        const bool truncated = problem == CopyProblem::Truncated;
+        const bool imported = problem == CopyProblem::MissingImport;
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.filePath("store"));
+        auto saved = video();
+        if (imported)
+            saved.kind = Kind::LocalVideo;
+        const QDir files(store.profileDir() + "/downloads");
+        QVERIFY(files.mkpath("."));
+        const auto hash = QCryptographicHash::hash(saved.key().toUtf8(), QCryptographicHash::Sha256).toHex();
+        QFile file(files.filePath(QString::fromLatin1(hash) + ".mp4"));
+        QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        QCOMPARE(file.write("media"), 5);
+        file.close();
+        saved.url = QUrl::fromLocalFile(file.fileName());
+        saved.extra = {{"downloaded", true}, {"downloadBytes", 5}};
+        store.save("downloads", saved);
+        App app(store);
+        std::unique_ptr<QWidget> page(createDownloadsPage(app));
+        auto *model = page->findChild<Downloads *>();
+        auto *table = page->findChild<QTableView *>("downloadsTable");
+        const auto button = [&](const QString &label) -> QPushButton * {
+            for (auto *item : page->findChildren<QPushButton *>())
+                if (item->text() == label)
+                    return item;
+            return nullptr;
+        };
+        QVERIFY(model && table && button("Play") && button("Add to queue") && button("Export…"));
+        page->show();
+        QTRY_COMPARE(model->rowCount(), 1);
+        table->setCurrentIndex(table->model()->index(0, Downloads::Title));
+        QVERIFY(button("Play")->isEnabled());
+        if (problem == CopyProblem::Temporary)
+            QVERIFY(file.rename(temp.filePath("moved.mp4")));
+        else
+            QVERIFY(truncated ? file.resize(2) : file.remove());
+        QSignalSpy played(&app, &App::playRequested);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        bool prompted = false;
+        if (action == "Return") {
+            QTest::keyClick(table, Qt::Key_Return);
+        } else {
+            QTimer dismiss;
+            dismiss.setSingleShot(true);
+            connect(&dismiss, &QTimer::timeout, page.get(), [&] {
+                if (auto *dialog = page->findChild<QFileDialog *>()) {
+                    prompted = true;
+                    dialog->close();
+                }
+            });
+            if (action == "Export…")
+                dismiss.start();
+            button(action)->click();
+        }
+        QVERIFY(!prompted);
+        QCOMPARE(model->state(0), Downloads::State::Failed);
+        QCOMPARE(table->currentIndex().row(), 0);
+        QVERIFY(!button("Play")->isEnabled());
+        QVERIFY(!button("Add to queue")->isEnabled());
+        QVERIFY(!button("Export…")->isEnabled());
+        QVERIFY(button("Retry"));
+        QCOMPARE(button("Retry")->isEnabled(), !truncated && !imported);
+        const auto reason = table->currentIndex().data(Qt::ToolTipRole).toString();
+        QVERIFY(reason.contains(truncated || imported ? "Remove" : "Retry"));
+        bool visible = false;
+        for (auto *label : page->findChildren<QLabel *>())
+            visible |= label->isVisible() && label->text() == reason;
+        QVERIFY(visible);
+        QVERIFY(app.queue().isEmpty());
+        QVERIFY(played.isEmpty());
+        QVERIFY(requests.isEmpty());
+        QCOMPARE(store.count("downloads"), 1);
+        if (problem == CopyProblem::Temporary) {
+            QVERIFY(file.rename(saved.url.toLocalFile()));
+            button("Retry")->click();
+            QCOMPARE(model->state(0), Downloads::State::Ready);
+            QVERIFY(button("Play")->isEnabled());
+            QCOMPARE(model->media(0).url, saved.url);
+            QCOMPARE(store.count("downloads"), 1);
+            QVERIFY(requests.isEmpty());
+            return;
+        }
+        button("Retry")->click();
+        if (truncated || imported) {
+            QVERIFY(requests.isEmpty());
+            QCOMPARE(store.count("downloads"), 1);
+            if (truncated)
+                QCOMPARE(contents(file.fileName()), QByteArray("me"));
+            return;
+        }
+        QTRY_COMPARE(requests.size(), 1);
+        QCOMPARE(requests.first().at(1).value<MediaItem>().key(), saved.key());
+        QCOMPARE(model->state(0), Downloads::State::Resolving);
+        QCOMPARE(store.count("downloads"), 0);
     }
 
     void importSwitchesProfileWhileSaving_data() {

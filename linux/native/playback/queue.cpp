@@ -121,6 +121,23 @@ public:
     bool locked = false;
     int moveDestination() const { return moveTarget; }
 
+    bool replacedSelection(int row) const {
+        const auto &queue = app.queue();
+        if (row == playing || items.constData() == queue.constData() || app.state().status != PlaybackStatus::Loading)
+            return false;
+        const auto sameTrack = [](const MediaItem &a, const MediaItem &b) {
+            return a.kind == b.kind && a.id == b.id && a.instanceId == b.instanceId && a.url == b.url;
+        };
+        if (sameTrack(items.at(playing), queue.at(playing)))
+            return false;
+        if (row >= queue.size())
+            return true;
+        const auto &before = items.at(row);
+        const auto &after = queue.at(row);
+        const bool duplicate = sameTrack(before, items.at(playing)) && sameTrack(after, queue.at(playing));
+        return !sameTrack(before, after) && !duplicate;
+    }
+
 private:
     static QString duration(const MediaItem &item) {
         if (item.live) return tr("Live");
@@ -477,7 +494,7 @@ private:
         int row = currentIndex().row();
         if (entries.moveDestination() >= 0)
             row = entries.moveDestination();
-        else if (playing != app.currentIndex() || row < 0)
+        else if (playing != app.currentIndex() || row < 0 || entries.replacedSelection(row))
             row = app.currentIndex();
         playing = app.currentIndex();
         entries.refresh();
@@ -630,7 +647,6 @@ public:
         remove->setAutoRaise(true);
         actions->addWidget(remove);
         layout->addLayout(actions);
-        setFocusProxy(list);
 
         const auto updatePlay = [play, list, &app] {
             const bool active = list->isCurrent();
@@ -647,7 +663,7 @@ public:
             last = state.status;
             updatePlay();
         });
-        const auto refresh = [=] {
+        const auto refresh = [=, this] {
             const int size = list->model()->rowCount();
             const int selected = list->currentIndex().row();
             const int selectedCount = list->selectedCount();
@@ -655,6 +671,7 @@ public:
                                              : QString::number(size));
             empty->setVisible(size == 0);
             list->setVisible(size > 0);
+            setFocusProxy(size > 0 ? static_cast<QWidget *>(list) : close);
             const bool editable = !lock->isChecked();
             find->setEnabled(size > 0);
             jump->setEnabled(size > 0);

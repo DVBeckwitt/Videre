@@ -390,6 +390,34 @@ class LibraryTest : public QObject {
         QCOMPARE(review.result(), int(QDialog::Accepted));
     }
 
+    void enqueueNotificationStaysInItsProfile() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto music = dir.filePath("music");
+        QVERIFY(QDir().mkpath(music));
+        const auto path = music + "/Song.wav";
+        QVERIFY(audio(path));
+        auto track = readMetadata(path);
+        QVERIFY(track);
+        track->root = music;
+        Session session(dir.filePath("profiles"));
+        const auto other = session.store.addProfile("Other");
+        QVERIFY(!other.isEmpty());
+        emit session.widget->addFolderRequested(music);
+        QTRY_COMPARE(session.table->model()->rowCount(), 1);
+        QSignalSpy notices(&session.app, &App::notification);
+        connect(&session.app, &App::queueChanged, &session.app,
+                [&] { QVERIFY(session.store.switchProfile(other)); }, Qt::SingleShotConnection);
+        emit session.widget->queueRequested({*track});
+        QTRY_COMPARE(session.store.profileId(), other);
+        QVERIFY(session.app.queue().isEmpty());
+        QVERIFY(notices.isEmpty());
+
+        emit session.widget->queueRequested({*track});
+        QTRY_COMPARE(session.app.queue().size(), 1);
+        QCOMPARE(notices.size(), 1);
+    }
+
     void preventsLatePlayAndProfileLeaks() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -487,6 +515,11 @@ class LibraryTest : public QObject {
         QCOMPARE(network.first().first().toULongLong(), direct);
         session.app.cancel(direct);
         session.store.setSetting("music.preferServer." + song.id, false);
+        const auto restored = session.app.resolve(song, true);
+        QTRY_COMPARE(resolved.size(), 2);
+        QCOMPARE(resolved.last().first().toULongLong(), restored);
+        QCOMPARE(resolved.last().last().value<Source>().url.toLocalFile(), path);
+        QCOMPARE(network.size(), 1);
         const auto transfer = session.app.resolve(song, true, true);
         QTRY_COMPARE(network.size(), 2);
         session.app.cancel(transfer);
@@ -501,7 +534,7 @@ class LibraryTest : public QObject {
         const auto ambiguous = session.app.resolve(song, true);
         QTRY_COMPARE(network.size(), 4);
         session.app.cancel(ambiguous);
-        QCOMPARE(resolved.size(), 1);
+        QCOMPARE(resolved.size(), 2);
         QVERIFY(audio(path, 1));
         QVERIFY(!activeLyricTrack(session.app));
     }

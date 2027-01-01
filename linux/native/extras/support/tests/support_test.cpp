@@ -376,10 +376,12 @@ private slots:
 
     void linuxReleases() {
         const bool arm = QSysInfo::buildCpuArchitecture() == "arm64";
-        QCOMPARE(linuxAsset(), arm ? "videre-linux-arm64-beta.tar.gz" : "videre-linux-x64-beta.tar.gz");
-        const auto standard = release("v1.10.0", arm ? "videre-linux-arm64.tar.gz" : "videre-linux-x64.tar.gz");
+        QCOMPARE(linuxAsset(), arm ? "videre-linux-arm64.tar.gz" : "videre-linux-x64.tar.gz");
+        const auto standard = release("v1.10.0", linuxAsset());
         const auto upgrade = latest(QJsonDocument(standard), "1.9.9");
         QVERIFY(upgrade && upgrade->newer);
+        const auto legacy = release("v1.10.0", arm ? "videre-linux-arm64-beta.tar.gz" : "videre-linux-x64-beta.tar.gz");
+        QVERIFY(latest(QJsonDocument(legacy), "1.9.9"));
         const auto other = release("v1.10.0", arm ? "videre-linux-x64-beta.tar.gz" : "videre-linux-arm64-beta.tar.gz");
         QVERIFY(!latest(QJsonDocument(other), "1.9.9"));
         QCOMPARE(releasesEndpoint("1.2.3+9"),

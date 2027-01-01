@@ -1,4 +1,5 @@
 #include "network/streams.h"
+#include "network/stream_audio.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -154,6 +155,170 @@ class StreamsTest : public QObject {
                    "Content-Length: 4\r\nConnection: close\r\n\r\nDATA";
     }
 
+    void passiveAudioOnlyUsesSelectedTrack() {
+        QObject app;
+        StreamAudio observer(&app);
+        QCOMPARE(StreamAudio::find(app), &observer);
+        streams.setAudioObserver(&observer);
+        auto selected = item;
+        selected.isPublic = true;
+        const QJsonObject metadata{
+            {"videoId", item.id},
+            {"adaptiveFormats", QJsonArray{format("/video.mp4"), format("/track.m4a", "audio/mp4")}}};
+        const auto source = streams.resolve(metadata, selected, instance, &manager, {}, false, false);
+        const auto other = streams.resolve(metadata, selected, instance, &manager, {}, false, false);
+        QVERIFY(!source.audioUrl.isEmpty());
+        QList<QByteArray> bodies;
+        observer.watch(source, this, [&](QByteArray data) { bodies.append(data); });
+        QVERIFY(requests.isEmpty());
+        for (const auto &url : {source.url, other.audioUrl}) {
+            auto *reply = fetch(url);
+            QVERIFY(completed(reply));
+            QCOMPARE(reply->readAll(), "DATA");
+        }
+        QVERIFY(bodies.isEmpty());
+        const QByteArray payload(300 * 1024, 'a');
+        response = "HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: " +
+                   QByteArray::number(payload.size()) + "\r\nConnection: close\r\n\r\n" + payload;
+        auto *audio = fetch(source.audioUrl);
+        QVERIFY(completed(audio));
+        QCOMPARE(audio->readAll(), payload);
+        QTRY_COMPARE(bodies.size(), 1);
+        QCOMPARE(bodies.first(), payload);
+        QVERIFY(completed(fetch(source.audioUrl)));
+        QCOMPARE(bodies.size(), 1);
+        QCOMPARE(requests.size(), 4);
+    }
+
+    void passiveAudioResponse_data() {
+        QTest::addColumn<QByteArray>("headers");
+        QTest::addColumn<bool>("accepted");
+        QTest::addColumn<bool>("interrupted");
+        QTest::newRow("entire") << QByteArray("200 OK\r\nContent-Length: 4") << true << false;
+        QTest::newRow("entire-range")
+            << QByteArray("206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/4") << true << false;
+        QTest::newRow("range-total-only")
+            << QByteArray("206 Partial Content\r\nContent-Range: bytes 0-3/4") << true << false;
+        QTest::newRow("unexpected-range")
+            << QByteArray("200 OK\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/8") << false << false;
+        QTest::newRow("unknown") << QByteArray("200 OK") << false << false;
+        QTest::newRow("partial")
+            << QByteArray("206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-3/8") << false << false;
+        QTest::newRow("offset")
+            << QByteArray("206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 1-4/5") << false << false;
+        QTest::newRow("conflict")
+            << QByteArray("206 Partial Content\r\nContent-Length: 4\r\nContent-Range: bytes 0-2/3") << false << false;
+        QTest::newRow("interrupted") << QByteArray("200 OK\r\nContent-Length: 10") << false << true;
+    }
+
+    void passiveAudioResponse() {
+        QFETCH(QByteArray, headers);
+        QFETCH(bool, accepted);
+        QFETCH(bool, interrupted);
+        StreamAudio observer;
+        streams.setAudioObserver(&observer);
+        auto selected = item;
+        selected.isPublic = true;
+        const QJsonObject metadata{{"videoId", item.id}, {"formatStreams", QJsonArray{format("/clip.mp4")}}};
+        const auto source = streams.resolve(metadata, selected, instance, &manager, {}, false, false);
+        QByteArray observed;
+        observer.watch(source, this, [&](QByteArray body) { observed = std::move(body); });
+        response = "HTTP/1.1 " + headers + "\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\nDATA";
+        if (interrupted) {
+            const auto partial = std::exchange(response, {});
+            pending.clear();
+            QTcpSocket client;
+            client.setProxy(QNetworkProxy::NoProxy);
+            client.connectToHost(QHostAddress::LocalHost, source.url.port());
+            QTRY_COMPARE(client.state(), QAbstractSocket::ConnectedState);
+            const auto request = "GET " + source.url.path().toLatin1() + " HTTP/1.1\r\nHost: " +
+                                 source.url.authority().toLatin1() + "\r\nRange: bytes=0-\r\nConnection: close\r\n\r\n";
+            QCOMPARE(client.write(request), request.size());
+            QTRY_VERIFY(pending);
+            QCOMPARE(pending->write(partial), partial.size());
+            QTRY_VERIFY(client.peek(client.bytesAvailable()).endsWith("\r\n\r\nDATA"));
+            QVERIFY(client.readAll().contains("Content-Length: 10\r\n"));
+            pending->disconnectFromHost();
+            QTRY_COMPARE(client.state(), QAbstractSocket::UnconnectedState);
+            QVERIFY(source.retryable());
+            QVERIFY(requests.first().startsWith("GET /clip.mp4 "));
+        } else {
+            auto *reply = fetch(source.url, "bytes=0-");
+            QVERIFY(completed(reply));
+            QCOMPARE(reply->readAll(), "DATA");
+        }
+        QCoreApplication::sendPostedEvents(&observer, QEvent::MetaCall);
+        QCOMPARE(observed, accepted ? QByteArray("DATA") : QByteArray{});
+        QCOMPARE(requests.size(), 1);
+    }
+
+    void passiveAudioIgnoresIneligibleSources() {
+        StreamAudio observer;
+        streams.setAudioObserver(&observer);
+        auto selected = item;
+        selected.isPublic = true;
+        auto large = format("/large.mp4");
+        large.insert("clen", qint64(StreamAudio::limit + 1));
+        const QJsonObject metadata{{"videoId", item.id}, {"formatStreams", QJsonArray{format("/clip.mp4")}}};
+        auto restricted = metadata;
+        restricted.insert("isListed", false);
+        auto live = metadata;
+        live.insert("liveNow", true);
+        auto oversized = metadata;
+        oversized.insert("formatStreams", QJsonArray{large});
+        int count = 0;
+        for (const auto &source : {
+                 streams.resolve(metadata, selected, instance, &manager, {{"X-Test", "fixture"}}, false, false),
+                 streams.resolve(metadata, selected, instance, &manager, {}, false, true),
+                 streams.resolve(restricted, selected, instance, &manager, {}, false, false),
+                 streams.resolve(live, selected, instance, &manager, {}, false, false),
+                 streams.resolve(oversized, selected, instance, &manager, {}, false, false)}) {
+            QVERIFY(source.lease);
+            observer.watch(source, this, [&](QByteArray) { ++count; });
+            QVERIFY(completed(fetch(source.url)));
+        }
+        QCoreApplication::sendPostedEvents(&observer, QEvent::MetaCall);
+        QCOMPARE(count, 0);
+        QCOMPARE(requests.size(), 5);
+    }
+
+    void passiveAudioCancelledMidBody_data() {
+        QTest::addColumn<bool>("destroy");
+        QTest::newRow("clear-and-replace") << false;
+        QTest::newRow("destroy-owner") << true;
+    }
+
+    void passiveAudioCancelledMidBody() {
+        QFETCH(bool, destroy);
+        StreamAudio observer;
+        streams.setAudioObserver(&observer);
+        auto selected = item;
+        selected.isPublic = true;
+        const QJsonObject metadata{{"videoId", item.id}, {"formatStreams", QJsonArray{format("/clip.mp4")}}};
+        const auto source = streams.resolve(metadata, selected, instance, &manager, {}, false, false);
+        int count = 0;
+        response.clear();
+        auto owner = std::make_unique<QObject>();
+        observer.watch(source, owner.get(), [&](QByteArray) { ++count; });
+        auto *reply = fetch(source.url);
+        QTRY_VERIFY(pending);
+        pending->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\n\r\nDA");
+        QTRY_COMPARE(reply->bytesAvailable(), 2);
+        if (destroy) {
+            owner.reset();
+        } else {
+            observer.clear(owner.get());
+            observer.watch(source, this, [&](QByteArray) { ++count; });
+        }
+        pending->write("TA");
+        pending->disconnectFromHost();
+        QVERIFY(completed(reply));
+        QCOMPARE(reply->readAll(), "DATA");
+        QCoreApplication::sendPostedEvents(&observer, QEvent::MetaCall);
+        QCOMPARE(count, 0);
+        QCOMPARE(requests.size(), 1);
+    }
+
     void adaptiveSelectionAndDownloads() {
         auto audio = format("/videoplayback?itag=140", "audio/mp4", 0);
         audio.insert("bitrate", "128000");
@@ -264,6 +429,49 @@ class StreamsTest : public QObject {
         QCOMPARE(music.url, music.formats.at(audioIndex - 3).url);
         QCOMPARE(music.formats.at(audioIndex - 3).language, "en");
         QVERIFY(music.audioUrl.isEmpty());
+        QVERIFY(requests.isEmpty());
+    }
+
+    void playbackHeightFallsBackToResolutionOrSize() {
+        auto mid = format("/mid.mp4");
+        mid.remove("height");
+        mid.insert("qualityLabel", "");
+        mid.insert("resolution", "720p");
+        const auto verify = [&] {
+            const QJsonArray formats{format("/high.mp4", "video/mp4", 1080), mid, format("/low.mp4")};
+            const auto source = resolve({{"formatStreams", formats}}, false, false, {720, 0});
+            QCOMPARE(source.formats.size(), 3);
+            QCOMPARE(source.formats.at(1).label, "720p");
+            QCOMPARE(source.url, source.formats.at(1).url);
+        };
+        verify();
+        mid.remove("qualityLabel");
+        mid.remove("resolution");
+        mid.insert("size", "1280x720");
+        verify();
+        QVERIFY(requests.isEmpty());
+    }
+
+    void musicKeepsStreamAdmissionAndProgressiveFallback() {
+        const auto picture = format("/videoplayback?itag=137", "video/mp4", 1080);
+        const auto duplicate = format("/videoplayback?itag=137", "audio/mp4", 0);
+        QJsonObject metadata{{"adaptiveFormats", QJsonArray{picture, duplicate}}};
+        const auto audio = resolve(metadata, true);
+        QVERIFY(!audio.lease);
+        QVERIFY(audio.extra.value("unsupported").toBool());
+
+        metadata["adaptiveFormats"] = QJsonArray{format("https://other.example/video.mp4"), picture, duplicate};
+        const auto blocked = resolve(metadata, true);
+        QVERIFY(!blocked.lease);
+        QVERIFY(blocked.extra.value("blockedOrigin").toBool());
+
+        metadata["formatStreams"] = QJsonArray{format("/mux.mp4")};
+        const auto fallback = resolve(metadata, true);
+        QCOMPARE(fallback.formats.size(), 1);
+        QCOMPARE(fallback.url, fallback.formats.first().url);
+        QVERIFY(!fallback.formats.first().videoOnly);
+        QVERIFY(!fallback.formats.first().audioOnly);
+        QCOMPARE(fallback.extra.value("castTracks").toArray().size(), 1);
         QVERIFY(requests.isEmpty());
     }
 
@@ -486,6 +694,25 @@ class StreamsTest : public QObject {
         QVERIFY(video("videoplayback?ticket=fixture").error.isEmpty());
         instance.url = original;
         QVERIFY(requests.isEmpty());
+    }
+
+    void relativeStreamsPreserveInstancePrefixAndQuery() {
+        auto site = instance;
+        site.url.setPath("/server/base/");
+        for (const bool music : {false, true}) {
+            const auto path = music ? "videoplayback?it=5&it=6&sig=a%2Bb"
+                                    : "/server/base/videoplayback?it=5&it=6&sig=a%2Bb";
+            const auto row = format(path, music ? "audio/mp4" : "video/mp4");
+            const QJsonObject metadata{{"videoId", item.id},
+                                       {music ? "adaptiveFormats" : "formatStreams", QJsonArray{row}}};
+            const auto source = streams.resolve(metadata, item, site, &manager, {}, music, false);
+            QVERIFY2(source.lease, qPrintable(source.error));
+            auto *reply = fetch(source.url);
+            QVERIFY(completed(reply));
+            QCOMPARE(reply->readAll(), "DATA");
+            QCOMPARE(requests.size(), 1);
+            QVERIFY(requests.takeFirst().startsWith("GET /server/base/videoplayback?it=5&it=6&sig=a%2Bb HTTP/"));
+        }
     }
 
     void hostIsProxiedByInstance() {

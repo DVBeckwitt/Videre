@@ -1,10 +1,18 @@
 #include "media_relay.h"
 #include "playback/engine.h"
+#include "playback/sound_panel.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDataStream>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QPointer>
+#include <QPushButton>
 #include <QSignalSpy>
+#include <QSlider>
+#include <QSpinBox>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -49,6 +57,192 @@ private slots:
         }
         QCOMPARE(out.status(), QDataStream::Ok);
         tone = QUrl::fromLocalFile(file.fileName());
+    }
+
+    void soundEffectsFollowProfile() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        App app(store);
+        Engine engine(nullptr);
+        SoundPanel panel(app, engine, nullptr);
+        QVERIFY(!panel.stableVolume());
+        QVERIFY(!panel.voiceBoost());
+        QSignalSpy changes(&panel, &SoundPanel::soundChanged);
+        panel.setStableVolume(true);
+        panel.setStableVolume(true);
+        QVERIFY(panel.stableVolume());
+        QVERIFY(!panel.voiceBoost());
+        panel.setVoiceBoost(true);
+        QCOMPARE(changes.size(), 2);
+        panel.save();
+
+        const auto first = store.profileId();
+        QVERIFY(store.switchProfile(store.addProfile("Other")));
+        panel.refreshProfile();
+        QVERIFY(!panel.stableVolume());
+        QVERIFY(!panel.voiceBoost());
+        panel.setVoiceBoost(true);
+        panel.save();
+        QVERIFY(store.switchProfile(first));
+        panel.refreshProfile();
+        QVERIFY(panel.stableVolume());
+        QVERIFY(panel.voiceBoost());
+        panel.setVoiceBoost(false);
+        panel.setStableVolume(false);
+        panel.save();
+        panel.refreshProfile();
+        QVERIFY(!panel.stableVolume());
+        QVERIFY(!panel.voiceBoost());
+        QCOMPARE(changes.size(), 5);
+    }
+
+    void soundPresetsApplyTogether() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        App app(store);
+        Engine engine(nullptr);
+        SoundPanel panel(app, engine, nullptr);
+        auto *enabled = panel.findChild<QCheckBox *>("enableEqualizer");
+        auto *bass = panel.findChild<QPushButton *>("boostBass");
+        auto *treble = panel.findChild<QPushButton *>("boostTreble");
+        auto *reset = panel.findChild<QPushButton *>("resetEqualizer");
+        auto *transition = panel.findChild<QComboBox *>("songTransition");
+        QVERIFY(enabled && bass && treble && reset && transition);
+        MediaItem track;
+        track.id = "one";
+        track.kind = Kind::LocalAudio;
+        track.album = "Album";
+        track.url = tone;
+        auto next = track;
+        next.id = "two";
+        panel.setItem(track);
+        transition->setCurrentIndex(4);
+        QVERIFY(panel.gaplessFor(next));
+        QSignalSpy changes(&panel, &SoundPanel::soundChanged);
+        const auto verifyBands = [&](const QVariantList &bands) {
+            panel.save();
+            const auto sound = store.setting("playbackSound").toMap();
+            QCOMPARE(sound.value("bands").toList(), bands);
+            QCOMPARE(sound.value("enableEq").toBool(), enabled->isChecked());
+        };
+        bass->click();
+        QVERIFY(enabled->isChecked());
+        QVERIFY(!panel.gaplessFor(next));
+        QCOMPARE(changes.size(), 1);
+        verifyBands({4, 4, 4, 4, 0, 0, 0, 0, 0, 0});
+        treble->click();
+        QCOMPARE(changes.size(), 2);
+        verifyBands({0, 0, 0, 0, 0, 0, 0, 4, 4, 4});
+        reset->click();
+        QVERIFY(!enabled->isChecked());
+        QVERIFY(panel.gaplessFor(next));
+        QCOMPARE(changes.size(), 3);
+        verifyBands({0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+    }
+
+    void soundSpeedAndPitchShortcuts() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        App app(store);
+        Engine engine(nullptr);
+        SoundPanel panel(app, engine, nullptr);
+        auto *speed = panel.findChild<QDoubleSpinBox *>("playbackSpeed");
+        auto *step = panel.findChild<QComboBox *>("playbackSpeedStep");
+        auto *preset = panel.findChild<QComboBox *>("playbackSpeedPreset");
+        auto *pitch = panel.findChild<QSpinBox *>("playbackPitch");
+        auto *reset = panel.findChild<QPushButton *>("resetPitch");
+        QVERIFY(speed && step && preset && pitch && reset);
+        QSignalSpy rates(&app, &App::rateRequested);
+        QCOMPARE(speed->singleStep(), .05);
+        preset->setCurrentIndex(preset->findData(1.25));
+        QCOMPARE(speed->value(), 1.25);
+        step->setCurrentIndex(step->findData(.01));
+        speed->stepUp();
+        QCOMPARE(speed->value(), 1.26);
+        QCOMPARE(preset->currentIndex(), -1);
+        QCOMPARE(rates.size(), 2);
+        QCOMPARE(rates.last().first().toDouble(), 1.26);
+        pitch->setValue(-5);
+        reset->click();
+        QCOMPARE(pitch->value(), 0);
+        auto state = app.state();
+        state.rate = 2;
+        app.updateState(state);
+        QCOMPARE(preset->currentData().toDouble(), 2.);
+        QCOMPARE(rates.size(), 2);
+    }
+
+    void musicLevelRespectsProfile() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        App app(store);
+        Engine engine(nullptr);
+        SoundPanel panel(app, engine, nullptr);
+        auto *volume = panel.findChild<QSlider *>("musicPlaybackVolume");
+        QVERIFY(volume);
+        QCOMPARE(volume->value(), 100);
+        engine.setVolume(80);
+        volume->setValue(40);
+        QCOMPARE(engine.effectiveVolume(), 80.);
+        MediaItem track;
+        track.kind = Kind::Song;
+        panel.setItem(track);
+        QCOMPARE(engine.effectiveVolume(), 80 * std::cbrt(.4));
+        volume->setValue(0);
+        QCOMPARE(engine.effectiveVolume(), 0.);
+        volume->setValue(40);
+        engine.setVolume(50);
+        QCOMPARE(engine.effectiveVolume(), 50 * std::cbrt(.4));
+        Engine next(nullptr);
+        track.kind = Kind::LocalAudio;
+        panel.configureNext(next, track);
+        next.setVolume(50);
+        QCOMPARE(next.effectiveVolume(), engine.effectiveVolume());
+        track.kind = Kind::Episode;
+        panel.setItem(track);
+        QCOMPARE(engine.effectiveVolume(), 50.);
+        panel.save();
+        QCOMPARE(store.setting("musicPlaybackVolume").toDouble(), .4);
+        QCOMPARE(app.state().volume, 1.);
+        const auto profile = store.profileId();
+        QVERIFY(store.switchProfile(store.addProfile("Other")));
+        panel.refreshProfile();
+        QCOMPARE(volume->value(), 100);
+        QVERIFY(store.switchProfile(profile));
+        panel.refreshProfile();
+        QCOMPARE(volume->value(), 40);
+    }
+
+    void soundSaveFailureNotifies() {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        Store store(temp.path());
+        App app(store);
+        Engine engine(nullptr);
+        SoundPanel panel(app, engine, nullptr);
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", temp.path());
+            db.setDatabaseName(temp.filePath("videre.sqlite"));
+            QVERIFY(db.open());
+            QSqlQuery query(db);
+            QVERIFY(query.exec("CREATE TRIGGER deny_volume BEFORE INSERT ON settings "
+                               "WHEN NEW.name='musicPlaybackVolume' "
+                               "BEGIN SELECT RAISE(FAIL,'fixture write failure'); END"));
+        }
+        QSqlDatabase::removeDatabase(temp.path());
+        QSignalSpy notices(&app, &App::notification);
+        auto *volume = panel.findChild<QSlider *>("musicPlaybackVolume");
+        QVERIFY(volume);
+        volume->setValue(20);
+        panel.save();
+        QCOMPARE(notices.size(), 1);
+        QVERIFY(!notices.first().first().toString().isEmpty());
+        QVERIFY(!notices.first().first().toString().contains("fixture write failure"));
+        QVERIFY(!store.setting("musicPlaybackVolume").isValid());
     }
 
     void pausedSeekAndClip() {
@@ -241,7 +435,18 @@ private slots:
         QCOMPARE(errors.size(), 0);
     }
 
+    void replacementAndEffects_data() {
+        QTest::addColumn<bool>("stableVolume");
+        QTest::addColumn<bool>("voiceBoost");
+        QTest::newRow("original") << false << false;
+        QTest::newRow("stable") << true << false;
+        QTest::newRow("voice") << false << true;
+        QTest::newRow("both") << true << true;
+    }
+
     void replacementAndEffects() {
+        QFETCH(bool, stableVolume);
+        QFETCH(bool, voiceBoost);
         Engine engine(nullptr);
         QSignalSpy errors(&engine, &Engine::error);
         QSignalSpy warnings(&engine, &Engine::warning);
@@ -257,6 +462,7 @@ private slots:
         engine.setReplayGain(0.8);
         engine.setEqualizer({1, 0, 0, 0, 0, 3, 0, 0, 0, -3});
         engine.setSkipSilence(true);
+        engine.setSoundEffects(stableVolume, voiceBoost);
         engine.open(tone, true, 250, false);
         QTRY_COMPARE(loaded.size(), 1);
         QTRY_VERIFY(!positions.empty() && positions.last().first().toLongLong() == 250);
@@ -579,11 +785,15 @@ private slots:
         engine.setEqualizer({1});
         engine.setPitch(qQNaN());
         engine.setReplayGain(-1);
+        engine.setVolumeGain(qQNaN());
+        engine.setVolumeGain(-.1);
+        engine.setVolumeGain(1.1);
+        QCOMPARE(engine.effectiveVolume(), 100.);
         engine.setFade(999, 3000);
         engine.setFade(10001, 3000);
-        QTRY_COMPARE(warnings.size(), 6);
+        QTRY_COMPARE(warnings.size(), 9);
     }
 };
 
-QTEST_GUILESS_MAIN(EngineTest)
+QTEST_MAIN(EngineTest)
 #include "engine_test.moc"

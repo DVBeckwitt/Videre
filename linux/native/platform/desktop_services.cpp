@@ -161,11 +161,13 @@ private:
     }
 
     static bool visibleVideo() {
-        for (auto *window : QApplication::topLevelWidgets()) {
+        const auto windows = QApplication::topLevelWidgets();
+        for (auto *window : windows)
+            if (window->objectName() == "detachedVideo")
+                return window->isVisible() && !window->isMinimized();
+        for (auto *window : windows) {
             if (!window->isVisible() || window->isMinimized())
                 continue;
-            if (window->objectName() == "detachedVideo")
-                return true;
             const auto *surface = window->findChild<QWidget *>(QStringLiteral("videoSurface"));
             if (surface && surface->isVisible())
                 return true;

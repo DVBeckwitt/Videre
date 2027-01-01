@@ -2,11 +2,19 @@
 
 #include <QApplication>
 #include <QPalette>
+#include <QStyle>
 #include <QStyleFactory>
 #include <QStyleHints>
+#include <QWidget>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+#include <QAccessibilityHints>
+#endif
 
 namespace videre {
 namespace {
+
+bool reducedMotion = false;
+bool purpleTheme = true;
 
 struct Colors {
     QRgb window, surface, field, button, outline, text, muted, accent, onAccent, link;
@@ -68,34 +76,23 @@ QPalette makePalette(const Colors &colors) {
 }
 
 QString styleSheet(const Colors &colors) {
-    return QStringLiteral(R"(
+    const auto tint = [](QRgb base, QRgb overlay, double strength) {
+        const auto channel = [strength](int a, int b) { return qRound(a + (b - a) * strength); };
+        return QColor(channel(qRed(base), qRed(overlay)), channel(qGreen(base), qGreen(overlay)),
+                      channel(qBlue(base), qBlue(overlay))).name();
+    };
+    auto css = QStringLiteral(R"(
         QLabel#title { font-size: 18pt; font-weight: 700; }
-        QLabel#betaBadge {
-            background: palette(highlight);
-            color: palette(highlighted-text);
-            font-size: 8pt;
-            font-weight: 700;
-            border-radius: 5px;
-            padding: 2px 5px;
-        }
-        QLabel#muted { color: %1; }
+        QLabel#muted, QLabel#sidebarSection { color: %1; }
         QToolTip { border: 1px solid palette(mid); padding: 4px 8px; }
-        QScrollArea#sidebarScroll QScrollBar:vertical { background: transparent; width: 8px; }
-        QScrollArea#sidebarScroll QScrollBar::handle:vertical {
-            background: palette(mid);
-            border-radius: 4px;
-            min-height: 32px;
-        }
-        QScrollArea#sidebarScroll QScrollBar::handle:vertical:hover { background: palette(highlight); }
-        QScrollArea#sidebarScroll QScrollBar::add-line:vertical,
-        QScrollArea#sidebarScroll QScrollBar::sub-line:vertical { height: 0; }
-        QScrollArea#sidebarScroll QScrollBar::add-page:vertical,
-        QScrollArea#sidebarScroll QScrollBar::sub-page:vertical { background: transparent; }
+        QScrollBar:vertical { width: 0; }
+        QScrollBar:horizontal { height: 0; }
+        QSplitter::handle { background: transparent; border: none; }
         QPushButton {
             background: palette(button);
             color: palette(button-text);
             border: 1px solid transparent;
-            border-radius: 8px;
+            border-radius: 13px;
             padding: 6px 12px;
         }
         QPushButton:flat { background: transparent; }
@@ -104,21 +101,51 @@ QString styleSheet(const Colors &colors) {
             color: %1;
             border-color: palette(mid);
         }
-        QPushButton:hover:enabled { background: palette(light); }
-        QPushButton:pressed:enabled { background: palette(mid); }
+        QPushButton:hover:enabled, QTabBar::tab:!selected:hover:enabled { background: %2; }
+        QPushButton:pressed:enabled, QTabBar::tab:!selected:pressed:enabled { background: %3; }
         QPushButton:focus { border-color: palette(highlight); }
-        QPushButton#primary:enabled, QPushButton:checked:enabled {
+        QTabWidget::pane { border: none; }
+        QTabBar::tab {
+            background: transparent;
+            color: palette(button-text);
+            border: 1px solid transparent;
+            border-radius: 13px;
+            margin: 2px 2px 5px;
+            padding: 6px 12px;
+        }
+        QTabBar::tab:disabled { color: %1; }
+        QPushButton#primary:enabled, QPushButton:checked:enabled, QTabBar::tab:selected:enabled {
             background: palette(highlight);
             color: palette(highlighted-text);
-            font-weight: 600;
         }
-        QPushButton#primary:focus, QPushButton:checked:focus { border-color: palette(highlighted-text); }
-        QPushButton#primary:hover:enabled, QPushButton:checked:hover:enabled { border-color: palette(text); }
+        QPushButton#primary:enabled { font-weight: 600; }
+        QPushButton#primary:focus, QPushButton:checked:focus,
+        QTabBar::tab:selected:focus { border-color: palette(highlighted-text); }
+        QPushButton#primary:hover:enabled, QPushButton:checked:hover:enabled,
+        QTabBar::tab:selected:hover:enabled { background: %4; }
+        QPushButton#primary:pressed:enabled, QPushButton:checked:pressed:enabled,
+        QTabBar::tab:selected:pressed:enabled { background: %5; }
         QLineEdit, QTextEdit, QPlainTextEdit {
             background: palette(base);
             border: 1px solid palette(mid);
-            border-radius: 8px;
-            padding: 6px 8px;
+            border-radius: 12px;
+            padding: 6px 10px;
+        }
+        QComboBox {
+            background: palette(button);
+            border: 1px solid transparent;
+            border-radius: 12px;
+            padding: 5px 10px;
+        }
+        QComboBox:hover:enabled { background: %2; }
+        QComboBox:focus { border-color: palette(highlight); }
+        QComboBox::drop-down { border: none; width: 25px; }
+        QComboBox::down-arrow { image: url(:/videre/icons/chevron-%6.xpm); width: 12px; height: 7px; }
+        QComboBox QAbstractItemView { padding: 4px; border: 1px solid palette(mid); }
+        QComboBox QAbstractItemView::item { padding: 5px 8px; border-radius: 6px; }
+        QComboBox::item:selected, QComboBox QAbstractItemView::item:selected, QMenu::item:selected {
+            background: palette(highlight);
+            color: palette(highlighted-text);
         }
         QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus { border-color: palette(highlight); }
         QComboBox QLineEdit, QAbstractSpinBox QLineEdit, QAbstractItemView QLineEdit {
@@ -129,16 +156,51 @@ QString styleSheet(const Colors &colors) {
             border-radius: 16px;
             padding: 7px 10px;
         }
-        QMenu { background: palette(base); border: 1px solid palette(mid); padding: 4px; }
-        QMenu::item { border-radius: 5px; padding: 6px 24px; }
-        QMenu::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+        QMenu { background: palette(base); border: 1px solid palette(mid); padding: 5px; }
+        QMenu::item { border-radius: 8px; padding: 6px 24px; }
         QMenu::separator { height: 1px; margin: 4px; background: palette(mid); }
-    )").arg(QColor(colors.muted).name());
+    )").arg(QColor(colors.muted).name(),
+            tint(colors.button, colors.accent, 0.12), tint(colors.button, colors.accent, 0.24),
+            tint(colors.accent, colors.onAccent, 0.07), tint(colors.accent, colors.onAccent, 0.14),
+            QColor(colors.button).lightness() < 128 ? QStringLiteral("dark") : QStringLiteral("light"));
+    if (purpleTheme) {
+        const bool dark = colors.accent == purpleDark.accent;
+        css += QStringLiteral(R"(
+            QPushButton#primary:enabled {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %1, stop:1 %2);
+            }
+            QPushButton#primary:hover:enabled { background: palette(highlight); }
+            QPushButton#primary:pressed:enabled { background: %3; }
+            QLineEdit#search:focus {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %4, stop:1 palette(base));
+            }
+        )").arg(dark ? "#b5b2ff" : "#563cba", dark ? "#dba5fa" : "#832fa1",
+                tint(colors.accent, colors.onAccent, 0.14), tint(colors.field, colors.accent, 0.11));
+    }
+    return css;
 }
 
 }
 
-void applyTheme(const QString &name, const QString &palette, bool blackBackground) {
+bool isPurpleTheme() {
+    return purpleTheme;
+}
+
+int feedbackDuration(const QWidget *widget) {
+    if (reducedMotion)
+        return 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+    if (qApp->styleHints()->accessibility()->motionPreference() == Qt::MotionPreference::ReducedMotion)
+        return 0;
+#endif
+    constexpr int maxFeedbackMs = 140;
+    return qBound(0, widget->style()->styleHint(QStyle::SH_Widget_Animation_Duration, nullptr, widget), maxFeedbackMs);
+}
+
+void applyTheme(const QString &name, const QString &palette, bool blackBackground, bool reduceMotion) {
+    reducedMotion = reduceMotion;
+    purpleTheme = palette == "purple";
+    qApp->setProperty("reduceMotion", reduceMotion);
     static const bool systemDark = qApp->palette().window().color().lightness() < 128;
     bool dark = name != "light";
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
@@ -149,7 +211,9 @@ void applyTheme(const QString &name, const QString &palette, bool blackBackgroun
         dark = hints->colorScheme() == Qt::ColorScheme::Unknown
             ? systemDark : hints->colorScheme() == Qt::ColorScheme::Dark;
         schemeObserver = QObject::connect(hints, &QStyleHints::colorSchemeChanged, qApp,
-            [palette, blackBackground] { applyTheme(QStringLiteral("system"), palette, blackBackground); });
+            [palette, blackBackground, reduceMotion] {
+                applyTheme(QStringLiteral("system"), palette, blackBackground, reduceMotion);
+            });
     }
 #else
     if (name == "system")

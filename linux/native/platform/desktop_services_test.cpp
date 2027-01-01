@@ -270,6 +270,62 @@ private slots:
         QCOMPARE(app.repeat(), Repeat::One);
     }
 
+    void staleSeekAfterReplacingLoadingDuplicate() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        App app(store);
+        DesktopServices desktop;
+        QVERIFY(desktop.start({}));
+        desktop.attach(app);
+        QSignalSpy requests(&app, &App::resolveRequested);
+        const auto track = [this] {
+            return qdbus_cast<QVariantMap>(property("Metadata")).value("mpris:trackid");
+        };
+        MediaItem song;
+        song.kind = Kind::Song;
+        song.id = "Song0000001";
+        song.title = "Repeated song";
+        song.isPublic = true;
+        song.durationMs = 45000;
+        store.setSetting("incognito", true);
+        app.play(song);
+        QTRY_COMPARE(requests.size(), 1);
+        const auto first = track();
+        QVERIFY(!first.value<QDBusObjectPath>().path().isEmpty());
+        app.enqueue(song);
+        QCOMPARE(track(), first);
+        store.setSetting("incognito", false);
+        app.removeAt(0);
+        QTRY_COMPARE(requests.size(), 2);
+        const auto second = track();
+        QVERIFY(!qdbus_cast<QVariantMap>(property("Metadata")).contains("xesam:title"));
+
+        Source source;
+        source.item = song;
+        source.instanceId = "fixture";
+        source.retryable = [] { return true; };
+        source.url = QUrl("https://example.invalid/second");
+        emit app.resolved(requests.last().first().toULongLong(), source);
+        auto state = app.state();
+        state.status = PlaybackStatus::Playing;
+        state.seekable = true;
+        app.updateState(state);
+        QSignalSpy seeks(&app, &App::seekRequested);
+        call(player, "SetPosition", {first, qint64(1000000)});
+        QVERIFY(seeks.isEmpty());
+        QVERIFY(second != first);
+        call(player, "SetPosition", {second, qint64(2000000)});
+        QCOMPARE(seeks.size(), 1);
+        QCOMPARE(seeks.first().first().toLongLong(), 2000);
+
+        state.status = PlaybackStatus::Error;
+        app.updateState(state);
+        QTRY_COMPARE(requests.size(), 3);
+        app.enqueue(song);
+        QCOMPARE(track(), second);
+    }
+
     void liveWindowChangesOnlyPublishWholeSeconds() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -431,6 +487,53 @@ private slots:
         QCOMPARE(app.state().status, PlaybackStatus::Stopped);
     }
 
+    void videoMediaKeyJumps() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Store store(dir.path());
+        App app(store);
+        DesktopServices desktop;
+        QVERIFY(desktop.start({}));
+        desktop.attach(app);
+        QWindow canvas;
+        canvas.show();
+        canvas.requestActivate();
+        QTRY_COMPARE(QApplication::focusWindow(), &canvas);
+        PlayerState state;
+        state.status = PlaybackStatus::Paused;
+        state.item.kind = Kind::Video;
+        state.item.id = "video";
+        state.hasVideo = state.seekable = true;
+        state.durationMs = 90000;
+        state.positionMs = 20000;
+        app.updateState(state);
+        QSignalSpy seeks(&app, &App::seekRequested);
+        const auto jump = [&](Qt::Key key, qint64 target) {
+            QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+            QCoreApplication::sendEvent(&canvas, &press);
+            QCOMPARE(seeks.size(), 1);
+            QCOMPARE(seeks.takeFirst().first().toLongLong(), target);
+        };
+        jump(Qt::Key_AudioForward, 30000);
+        jump(Qt::Key_AudioForward, 41000);
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationInactive);
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);
+        jump(Qt::Key_AudioForward, 30000);
+        store.setSetting("skipStep", 15);
+        store.setSetting("skipExponentially", false);
+        state.item.kind = Kind::LocalVideo;
+        state.item.id = "local";
+        state.positionMs = 50000;
+        app.updateState(state);
+        jump(Qt::Key_AudioRewind, 35000);
+        jump(Qt::Key_AudioRewind, 20000);
+        state.seekable = false;
+        app.updateState(state);
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_AudioForward, Qt::NoModifier);
+        QCoreApplication::sendEvent(&canvas, &press);
+        QVERIFY(seeks.isEmpty());
+    }
+
     void focusedNativeVideoWindow() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -544,7 +647,7 @@ private slots:
             app.updateState(state);
             QTRY_COMPARE(saver.released, QList<uint>({1, 2}));
             window.hide();
-            QWidget detached;
+            QWidget detached(&surface, Qt::Window);
             detached.setObjectName("detachedVideo");
             detached.show();
             state.status = PlaybackStatus::Playing;
@@ -567,8 +670,14 @@ private slots:
             QTRY_COMPARE(saver.released, QList<uint>({1, 2, 3, 4, 5}));
             QTRY_COMPARE(replacement.grants, 1u);
             QVERIFY(replacement.released.isEmpty());
+            window.showNormal();
+            QVERIFY(surface.isVisible());
+            detached.showMinimized();
+            QTRY_COMPARE(replacement.released, QList<uint>{1});
+            detached.showNormal();
+            QTRY_COMPARE(replacement.grants, 2u);
         }
-        QTRY_COMPARE(replacement.released, QList<uint>{1});
+        QTRY_COMPARE(replacement.released, QList<uint>({1, 2}));
         restarted.unregisterService("org.freedesktop.ScreenSaver");
         restarted.unregisterObject("/org/freedesktop/ScreenSaver");
         client_.unregisterObject("/org/freedesktop/ScreenSaver");

@@ -8,10 +8,12 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QSystemTrayIcon>
@@ -62,6 +64,23 @@ class SettingsTest final : public QObject {
 private slots:
     void init() { applyTheme("dark"); }
 
+    void spoilerCoverPreservesTheIndependentCommentPreference() {
+        Fixture f;
+        auto *visible = f.control<QCheckBox>("showComments");
+        auto *cover = f.control<QCheckBox>("hideCommentsByDefault");
+        QVERIFY(visible && cover);
+        QVERIFY(visible->isChecked() && !cover->isChecked());
+        cover->click();
+        QVERIFY(f.store.setting("hideCommentsByDefault").toBool());
+        visible->click();
+        QVERIFY(!cover->isEnabled());
+        visible->click();
+        QVERIFY(cover->isEnabled() && cover->isChecked());
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        search->setText("spoiler");
+        QVERIFY(cover->isVisible());
+    }
+
     void searchFindsControlsAndTheirHelp() {
         Fixture f;
         auto *search = f.control<QLineEdit>("settingsSearch");
@@ -74,10 +93,12 @@ private slots:
         QSignalSpy writes(&f.store, &Store::settingChanged);
         QSignalSpy queries(&f.app, &App::queryRequested);
         QTRY_VERIFY(f.settings.isActiveWindow());
-        f.settings.verticalScrollBar()->setValue(f.settings.verticalScrollBar()->maximum());
+        auto *results = f.control<QScrollArea>("settingsResults");
+        QVERIFY(results);
+        results->verticalScrollBar()->setValue(results->verticalScrollBar()->maximum());
         f.settings.focusSearch();
         QVERIFY(search->hasFocus());
-        QVERIFY(f.settings.viewport()->rect().contains(search->mapTo(f.settings.viewport(), search->rect().center())));
+        QVERIFY(f.settings.rect().contains(search->mapTo(&f.settings, search->rect().center())));
         search->setText("  PURPLE   appearance ");
         QVERIFY(palette->isVisible());
         QVERIFY(!incognito->isVisible());
@@ -96,6 +117,87 @@ private slots:
         QVERIFY(incognito->isVisible() && music->isVisible() && palette->isVisible());
         QVERIFY(!empty->isVisible());
         QVERIFY(writes.isEmpty() && queries.isEmpty());
+    }
+
+    void categoriesAndSearchStayInReach() {
+        Fixture f;
+        auto *category = f.control<QComboBox>("settingsCategory");
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        auto *results = f.control<QScrollArea>("settingsResults");
+        auto *palette = f.control<QComboBox>("palette");
+        auto *incognito = f.control<QCheckBox>("incognito");
+        auto *notes = f.control<QPushButton>("release-notes");
+        QVERIFY(category && search && results && palette && incognito && notes);
+        QSignalSpy writes(&f.store, &Store::settingChanged);
+        QSignalSpy actions(&f.app, &App::windowRequested);
+        QTRY_VERIFY(f.settings.isActiveWindow());
+        auto *scroll = results->verticalScrollBar();
+        QTRY_VERIFY(scroll->maximum() > 0);
+        scroll->setValue(scroll->maximum());
+        QVERIFY(f.settings.rect().contains(category->mapTo(&f.settings, category->rect().center())));
+        QVERIFY(f.settings.rect().contains(search->mapTo(&f.settings, search->rect().center())));
+        const int privacy = category->findText("History & privacy");
+        QVERIFY(privacy > 0);
+        category->setCurrentIndex(privacy);
+        QVERIFY(incognito->isVisible() && !palette->isVisible() && !notes->isVisible());
+        QCOMPARE(scroll->value(), 0);
+        f.settings.focusSearch();
+        search->setText("What’s new");
+        QCOMPARE(category->currentIndex(), 0);
+        QVERIFY(notes->isVisible() && !incognito->isVisible());
+        QTest::keyClick(search, Qt::Key_Return);
+        QVERIFY(notes->hasFocus());
+        auto *viewport = results->viewport();
+        QTRY_VERIFY(viewport->rect().contains(notes->mapTo(viewport, notes->rect().center())));
+        QCOMPARE(notes->accessibleDescription(), QStringLiteral("What’s new"));
+        auto *form = qobject_cast<QFormLayout *>(notes->parentWidget()->layout());
+        QVERIFY(form && !form->labelForField(notes));
+        category->setCurrentIndex(category->findText("Appearance"));
+        QVERIFY(search->text().isEmpty());
+        QVERIFY(palette->isVisible() && !incognito->isVisible() && !notes->isVisible());
+        category->setCurrentIndex(0);
+        QVERIFY(palette->isVisible() && incognito->isVisible() && notes->isVisible());
+        f.settings.resize(1350, 680);
+        auto *title = f.control<QLabel>("title");
+        auto *card = f.control<QFrame>("settingsCard");
+        QVERIFY(title && card);
+        QTRY_COMPARE(title->mapTo(&f.settings, QPoint()).x(), card->mapTo(&f.settings, QPoint()).x());
+        QTRY_COMPARE(results->width(), title->parentWidget()->width());
+        QVERIFY(results->width() < f.settings.width());
+        QVERIFY(qAbs(results->geometry().center().x() - f.settings.rect().center().x()) <= 1);
+        f.settings.resize(490, 310);
+        QTRY_COMPARE(results->width(), f.settings.width());
+        QTRY_COMPARE(results->horizontalScrollBar()->maximum(), 0);
+        QCOMPARE(title->mapTo(&f.settings, QPoint()).x(), card->mapTo(&f.settings, QPoint()).x());
+        QVERIFY(writes.isEmpty() && actions.isEmpty());
+    }
+
+    void homeShortcutAndSettingsShareDefaultsAndOverrides() {
+        Fixture f;
+        const QStringList defaults{"topics", "subscriptions"};
+        QCOMPARE(Settings::defaultHomeSections(), defaults);
+        auto *dialog = f.open("homeSections");
+        QVERIFY(dialog);
+        auto *list = dialog->findChild<QListWidget *>();
+        QVERIFY(list && list->count() >= 2);
+        QCOMPARE(list->item(0)->data(Qt::UserRole).toString(), defaults.first());
+        QCOMPARE(list->item(1)->data(Qt::UserRole).toString(), defaults.last());
+        QCOMPARE(list->item(1)->text(), "Subscriptions");
+        QCOMPARE(list->item(1)->checkState(), Qt::Checked);
+        list->item(1)->setCheckState(Qt::Unchecked);
+        dialog->accept();
+        QCOMPARE(f.store.setting("homeSections").toStringList(), QStringList{"topics"});
+        QWidget home;
+        Settings::customizeHome(f.app, &home);
+        dialog = home.findChild<QDialog *>();
+        QVERIFY(dialog);
+        list = dialog->findChild<QListWidget *>();
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        QVERIFY(list && row(list, "subscriptions") && buttons);
+        QCOMPARE(row(list, "subscriptions")->checkState(), Qt::Unchecked);
+        buttons->button(QDialogButtonBox::RestoreDefaults)->click();
+        dialog->accept();
+        QCOMPARE(f.store.setting("homeSections").toStringList(), defaults);
     }
 
     void blackOnlyChangesTheDarkWindow() {
@@ -124,6 +226,45 @@ private slots:
         QVERIFY(!black->isEnabled() && black->isChecked());
         f.store.setSetting("theme", "dark");
         QVERIFY(black->isEnabled());
+    }
+
+    void reduceMotionReflectsTheProfilePreference() {
+        Fixture f;
+        auto *search = f.control<QLineEdit>("settingsSearch");
+        auto *motion = f.control<QCheckBox>("reduceMotion");
+        QVERIFY(search && motion);
+        search->setText("appearance motion");
+        QVERIFY(motion->isVisible() && !motion->isChecked());
+        motion->click();
+        QVERIFY(f.store.setting("reduceMotion").toBool());
+        f.store.setSetting("reduceMotion", false);
+        QVERIFY(!motion->isChecked());
+    }
+
+    void videoSkipControlsUseSecondsAndFollowPreferences() {
+        Fixture f;
+        auto *step = f.control<QComboBox>("skipStep");
+        auto *accelerate = f.control<QCheckBox>("skipExponentially");
+        QVERIFY(step && accelerate);
+        QCOMPARE(step->currentData().toInt(), 10);
+        QVERIFY(accelerate->isChecked());
+        QVERIFY(!f.store.setting("skipStep").isValid());
+        QVERIFY(!f.store.setting("skipExponentially").isValid());
+        const QList<int> seconds{5, 10, 15, 20, 30, 60};
+        QCOMPARE(step->count(), seconds.size());
+        for (int i = 0; i < seconds.size(); ++i) {
+            step->setCurrentIndex(i);
+            QCOMPARE(QJsonValue::fromVariant(f.store.setting("skipStep")), QJsonValue(seconds.at(i)));
+        }
+        accelerate->click();
+        QCOMPARE(QJsonValue::fromVariant(f.store.setting("skipExponentially")), QJsonValue(false));
+        f.store.setSetting("skipStep", 15);
+        f.store.setSetting("skipExponentially", true);
+        QCOMPARE(step->currentData().toInt(), 15);
+        QVERIFY(accelerate->isChecked());
+        f.store.setSetting("skipStep", 90);
+        QCOMPARE(step->currentData().toInt(), 10);
+        QCOMPARE(f.store.setting("skipStep").toInt(), 90);
     }
 
     void catalogControlsAndServiceShortcuts() {

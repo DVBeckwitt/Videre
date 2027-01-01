@@ -16,6 +16,8 @@ public:
     Store &store() const;
     const PlayerState &state() const;
     const Source &source() const;
+    bool canSupplyRelated() const;
+    void supplyRelated(const Source &source, const Items &items);
     const Items &queue() const;
     int currentIndex() const;
     bool shuffled() const;
@@ -71,6 +73,7 @@ signals:
     void muteRequested(bool muted);
     void rateRequested(double rate);
     void stateChanged(const videre::PlayerState &state);
+    void relatedChanged();
     void queueChanged();
     void navigationRequested(videre::Page page, const videre::MediaItem &item);
     void notification(const QString &text);

@@ -1,18 +1,27 @@
 #include "core/app.h"
+#include "core/sources.h"
 #include "downloads.h"
 #include "podcast_request.h"
 #include "podcast_store.h"
 #include "podcasts.h"
 #include <QCheckBox>
 #include <QCryptographicHash>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollBar>
+#include <QScroller>
 #include <QSqlQuery>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 
 using namespace videre::podcasts;
@@ -49,6 +58,10 @@ private slots:
     void privateModeSuspendsAutomaticRefresh();
     void privateDatabaseFiles();
     void idleUntilOpened();
+    void emptyFeedGuidanceFits();
+    void filterRefreshesOnlyChangedSelection();
+    void scrollsEpisodesWithoutStartingPlayback();
+    void subscriptionsViewAddsAndRemovesFeed();
     void refreshAndRetainLastGoodFeed();
     void downloadLatestOnRefresh();
     void scheduledDownloadStaysWithProfile();
@@ -430,6 +443,195 @@ void PodcastTest::idleUntilOpened() {
     QVERIFY(profile.exists("podcasts.sqlite3"));
     auto *add = page->findChild<QPushButton *>("addPodcast");
     QVERIFY(add && add->isEnabled());
+}
+
+void PodcastTest::emptyFeedGuidanceFits() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    videre::Store store(dir.path());
+    videre::App app(store);
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    QVERIFY(QMetaObject::invokeMethod(page.get(), "setSubscriptionsView", Q_ARG(bool, true)));
+    page->show();
+    auto *empty = page->findChild<QWidget *>("podcastEmpty");
+    QVERIFY(empty && empty->isVisible());
+    auto *help = empty->findChild<QLabel *>("muted");
+    QVERIFY(help && help->isVisible() && help->hasHeightForWidth());
+    for (const int width : {1040, 400, 1040}) {
+        page->resize(width, 720);
+        QCoreApplication::processEvents();
+        const int required = help->heightForWidth(help->width());
+        QVERIFY(required > 0);
+        QVERIFY2(help->height() >= required,
+                 qPrintable(QString("Label %1 × %2 needs %3 px of height")
+                                .arg(help->width()).arg(help->height()).arg(required)));
+    }
+}
+
+void PodcastTest::filterRefreshesOnlyChangedSelection() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    videre::Store store(dir.path());
+    videre::App app(store);
+    auto feed = rss(R"(<item><title>First</title><description>Intro</description><enclosure url="a.mp3"/></item>
+                       <item><title>Second</title><description>Review</description><enclosure url="b.mp3"/></item>)");
+    feed.show.refreshMinutes = 0;
+    QCOMPARE(feed.episodes.size(), 2);
+    QVERIFY(PodcastStore(store.profileDir()).save(feed));
+    store.setProgress(toItem(feed.episodes.last(), feed.show.title), 83000);
+    int lookups = 0;
+    videre::PlaybackSources::forApp(app).download = [&](const videre::MediaItem &) {
+        ++lookups;
+        return std::optional<videre::MediaItem>{};
+    };
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    auto *filter = page->findChild<QLineEdit *>();
+    auto *notes = page->findChild<QPlainTextEdit *>();
+    auto *play = page->findChild<QPushButton *>("playPodcast");
+    QVERIFY(filter && notes && play);
+    QCOMPARE(notes->toPlainText(), QString("Intro"));
+    lookups = 0;
+    filter->setText("Sec");
+    QCOMPARE(notes->toPlainText(), QString("Review"));
+    QCOMPARE(play->text(), QString("Resume 1:23"));
+    QCOMPARE(lookups, 1);
+    notes->selectAll();
+    filter->setText("Second");
+    QVERIFY(notes->textCursor().hasSelection());
+    QCOMPARE(lookups, 1);
+    filter->setText("Unknown");
+    QVERIFY(!play->isEnabled());
+    QVERIFY(notes->toPlainText().isEmpty());
+    QCOMPARE(lookups, 1);
+    filter->clear();
+    QVERIFY(play->isEnabled());
+    QCOMPARE(play->text(), QString("Play"));
+    QCOMPARE(notes->toPlainText(), QString("Intro"));
+    QCOMPARE(lookups, 2);
+}
+
+void PodcastTest::scrollsEpisodesWithoutStartingPlayback() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    videre::Store store(dir.path());
+    videre::App app(store);
+    QByteArray episodes;
+    for (int i = 0; i < 40; ++i) {
+        const auto number = QByteArray::number(i);
+        episodes += "<item><title>Episode " + number + "</title><enclosure url='/" + number + ".mp3'/></item>";
+    }
+    auto feed = rss(episodes);
+    feed.show.refreshMinutes = 0;
+    QVERIFY(PodcastStore(store.profileDir()).save(feed));
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    page->setStyleSheet("QScrollBar:vertical { width: 0; } QScrollBar:horizontal { height: 0; }");
+    page->resize(660, 440);
+    page->show();
+    QVERIFY(QTest::qWaitForWindowExposed(page.get()));
+    auto *shows = page->findChild<QListWidget *>("podcastShows");
+    auto *list = page->findChild<QListWidget *>("podcastEpisodes");
+    auto *notes = page->findChild<QPlainTextEdit *>();
+    QVERIFY(shows && list && notes);
+    QCOMPARE(list->count(), 40);
+    auto *viewport = list->viewport();
+    auto *bar = list->verticalScrollBar();
+    QVERIFY(bar->maximum() > 0);
+    QCOMPARE(viewport->size(), list->contentsRect().size());
+    QSignalSpy playback(&app, &videre::App::resolveRequested);
+    list->setFocus();
+    QTest::keyClick(list, Qt::Key_End);
+    QCOMPARE(list->currentRow(), list->count() - 1);
+    QTRY_VERIFY(bar->value() > 0);
+    QTest::keyClick(list, Qt::Key_Home);
+    QTRY_COMPARE(bar->value(), 0);
+    const QPoint start(viewport->width() / 2, 3 * viewport->height() / 4);
+    const QPoint end(start.x(), viewport->height() / 4);
+    auto touch = QTest::touchEvent(viewport, QTest::createTouchDevice(), false);
+    touch.press(0, start, viewport).commit();
+    touch.move(0, (start + end) / 2, viewport).commit();
+    touch.move(0, end, viewport).commit();
+    QTRY_VERIFY(bar->value() > 0);
+    touch.release(0, end, viewport).commit();
+    QScroller::scroller(viewport)->stop();
+    QVERIFY(playback.isEmpty());
+    QVERIFY(app.queue().isEmpty());
+    QVERIFY(QScroller::hasScroller(shows->viewport()));
+    QVERIFY(QScroller::hasScroller(notes->viewport()));
+    QTest::keyClick(list, Qt::Key_Return);
+    QTRY_COMPARE(playback.size(), 1);
+    const auto episode = playback.first().at(1).value<videre::MediaItem>();
+    QCOMPARE(episode.kind, videre::Kind::Episode);
+    QCOMPARE(episode.author, feed.show.title);
+    QVERIFY(episode.authorId.isEmpty());
+}
+
+void PodcastTest::subscriptionsViewAddsAndRemovesFeed() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    const auto url = "http://127.0.0.1:" + QString::number(server.serverPort()) + "/feed";
+    videre::Store store(dir.path());
+    videre::App app(store);
+    std::unique_ptr<QWidget> page(videre::createPodcastsPage(app));
+    page->show();
+    auto *title = page->findChild<QLabel *>("pageTitle");
+    auto *empty = page->findChild<QWidget *>("podcastEmpty");
+    auto *shows = page->findChild<QListWidget *>("podcastShows");
+    auto *add = page->findChild<QPushButton *>("addPodcast");
+    auto *manage = page->findChild<QPushButton *>("managePodcasts");
+    auto *remove = page->findChild<QPushButton *>("unsubscribePodcast");
+    auto *status = page->findChild<QLabel *>("podcastStatus");
+    QVERIFY(title && empty && shows && add && manage && remove && status);
+    QCOMPARE(title->text(), QString("Podcasts"));
+    QVERIFY(QMetaObject::invokeMethod(page.get(), "setSubscriptionsView", Q_ARG(bool, true)));
+    QCOMPARE(title->text(), QString("RSS feeds"));
+    QVERIFY(empty->isVisible() && !shows->isVisible() && !remove->isVisible());
+    QVERIFY(add->isVisible() && add->isEnabled() && manage->isVisible() && manage->menu());
+
+    QTimer::singleShot(0, page.get(), [&] {
+        auto *dialog = page->findChild<QDialog *>();
+        QVERIFY(dialog);
+        QTimer::singleShot(0, dialog, &QDialog::reject);
+        auto *address = dialog->findChild<QLineEdit *>();
+        auto *buttons = dialog->findChild<QDialogButtonBox *>();
+        auto *error = dialog->findChild<QLabel *>("feedError");
+        QVERIFY(address && buttons && error);
+        const QString blocked = "https://www.youtube.com/feeds/videos.xml";
+        address->setText(blocked);
+        buttons->button(QDialogButtonBox::Ok)->click();
+        QVERIFY(dialog->isVisible() && error->isVisible());
+        QVERIFY(error->text().contains("YouTube"));
+        QCOMPARE(address->text(), blocked);
+        address->setText(url);
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    add->click();
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto *socket = server.nextPendingConnection();
+    QTRY_VERIFY(socket->bytesAvailable() > 0);
+    socket->readAll();
+    const QByteArray data = "<rss><channel><title>New show</title></channel></rss>";
+    socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(data.size()) +
+                  "\r\nConnection: close\r\n\r\n" + data);
+    socket->disconnectFromHost();
+    QTRY_COMPARE(shows->count(), 1);
+    QVERIFY(!empty->isVisible() && shows->isVisible() && remove->isEnabled());
+    QVERIFY(status->text().contains("audio or video"));
+    QVERIFY(QMetaObject::invokeMethod(page.get(), "setSubscriptionsView", Q_ARG(bool, false)));
+    QCOMPARE(title->text(), QString("Podcasts"));
+    QCOMPARE(shows->count(), 1);
+    QTimer::singleShot(0, page.get(), [&] {
+        auto *dialog = page->findChild<QMessageBox *>();
+        QVERIFY(dialog);
+        dialog->button(QMessageBox::Yes)->click();
+    });
+    remove->click();
+    QCOMPARE(shows->count(), 0);
+    QVERIFY(empty->isVisible() && !shows->isVisible() && !remove->isVisible());
+    QVERIFY(add->isEnabled() && manage->isEnabled());
+    QVERIFY(!status->text().isEmpty());
+    QVERIFY(PodcastStore(store.profileDir()).subscriptions().isEmpty());
 }
 
 void PodcastTest::downloadLatestOnRefresh() {

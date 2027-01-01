@@ -22,12 +22,48 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <span>
 #include <utility>
 
 namespace videre {
 namespace {
 
 const QString playlistPrefix = QStringLiteral("playlist:");
+
+struct MusicChoice {
+    const char *label;
+    const char *query = nullptr;
+};
+
+constexpr MusicChoice moodChoices[]{
+    {QT_TR_NOOP("Sleep")}, {QT_TR_NOOP("Relax"), "relaxing music"}, {QT_TR_NOOP("Energize"), "energetic music"},
+    {QT_TR_NOOP("Feel good")}, {QT_TR_NOOP("Sad")}, {QT_TR_NOOP("Workout")},
+    {QT_TR_NOOP("Romance"), "romantic music"}, {QT_TR_NOOP("Party")},
+    {QT_TR_NOOP("Commute"), "driving music"}, {QT_TR_NOOP("Focus")}
+};
+
+constexpr MusicChoice genreChoices[]{
+    {QT_TR_NOOP("Pop")}, {QT_TR_NOOP("Jazz")}, {QT_TR_NOOP("Classical")}, {QT_TR_NOOP("Electronic")},
+    {QT_TR_NOOP("African")}, {QT_TR_NOOP("Afrobeats")}, {QT_TR_NOOP("Alternative")},
+    {QT_TR_NOOP("Amapiano")}, {QT_TR_NOOP("Ambient")}, {QT_TR_NOOP("Arabic")}, {QT_TR_NOOP("Baile funk")},
+    {QT_TR_NOOP("Bluegrass")}, {QT_TR_NOOP("Blues")}, {QT_TR_NOOP("Bollywood")}, {QT_TR_NOOP("Bossa nova")},
+    {QT_TR_NOOP("C-Pop")}, {QT_TR_NOOP("Caribbean")}, {QT_TR_NOOP("Celtic")},
+    {QT_TR_NOOP("Children’s music"), "children's music"}, {QT_TR_NOOP("Christian")}, {QT_TR_NOOP("Country")},
+    {QT_TR_NOOP("Dance")}, {QT_TR_NOOP("Dancehall")}, {QT_TR_NOOP("Disco")},
+    {QT_TR_NOOP("Drum and bass"), "drum and bass official music video"},
+    {QT_TR_NOOP("Dubstep"), "dubstep official music video"}, {QT_TR_NOOP("EDM")}, {QT_TR_NOOP("Flamenco")},
+    {QT_TR_NOOP("Folk")}, {QT_TR_NOOP("Forró")}, {QT_TR_NOOP("Funk")}, {QT_TR_NOOP("Gospel")},
+    {QT_TR_NOOP("Grunge")}, {QT_TR_NOOP("Hard rock")}, {QT_TR_NOOP("Hip-Hop/Rap"), "hip hop music"},
+    {QT_TR_NOOP("Holiday")}, {QT_TR_NOOP("House")}, {QT_TR_NOOP("Indian classical")}, {QT_TR_NOOP("Indie")},
+    {QT_TR_NOOP("Instrumental")}, {QT_TR_NOOP("J-Pop")}, {QT_TR_NOOP("K-Pop")}, {QT_TR_NOOP("Latin")},
+    {QT_TR_NOOP("Latin pop")}, {QT_TR_NOOP("Lo-Fi")}, {QT_TR_NOOP("Metal")}, {QT_TR_NOOP("Musical theatre")},
+    {QT_TR_NOOP("New age")}, {QT_TR_NOOP("Opera")}, {QT_TR_NOOP("Punk")},
+    {QT_TR_NOOP("R&B/Soul"), "r&b soul music"}, {QT_TR_NOOP("Reggae")}, {QT_TR_NOOP("Reggaeton")},
+    {QT_TR_NOOP("Rock")}, {QT_TR_NOOP("Salsa")}, {QT_TR_NOOP("Samba")}, {QT_TR_NOOP("Sertanejo")},
+    {QT_TR_NOOP("Singer-songwriter")}, {QT_TR_NOOP("Ska"), "ska official music video"}, {QT_TR_NOOP("Soca")},
+    {QT_TR_NOOP("Soundtrack")}, {QT_TR_NOOP("Techno"), "techno official music video"},
+    {QT_TR_NOOP("Trance"), "trance official music video"}, {QT_TR_NOOP("Trap")}, {QT_TR_NOOP("World")}
+};
 
 MediaItem playlistEntry(const QString &name) {
     MediaItem entry;
@@ -133,7 +169,31 @@ Browser::Browser(App &app, Catalog *view)
             showPlaylists();
         else if (!collection_.isEmpty() && name == collection_)
             showCollection();
+        else if (name == "hidden" || name == "blockedChannels" || name == "favorites")
+            refreshOnRepeat();
     });
+    connect(&store_, &Store::historyErased, this, [this](const QString &videoId) {
+        if (videoId.isEmpty())
+            refreshOnRepeat();
+    });
+    connect(&store_, &Store::musicHistoryErased, this, &Browser::refreshOnRepeat);
+    connect(&CommunityServices::forApp(app_), &CommunityServices::changed, this, &Browser::refreshOnRepeat);
+    connect(&store_, &Store::settingChanged, this, [this](const QString &key) {
+        if (key == "musicSections")
+            refreshOnRepeat();
+    });
+}
+
+void Browser::refreshOnRepeat() {
+    if (route_ != "music" || item_.extra.value("musicSection") != "onRepeat")
+        return;
+    const auto sections = store_.setting("musicSections", QStringList{"onRepeat"}).toStringList();
+    const bool enabled = sections.contains("onRepeat") && profile_signals::enabled(store_, true);
+    const auto tracks = enabled ? musicShelvesFor(app_).onRepeat : Items{};
+    if (enabled && tracks.isEmpty())
+        view_->setMessage(tr("On repeat"), tr("Songs you play often will appear here."));
+    else
+        view_->setPage(tr("On repeat"), {}, tracks, true);
 }
 
 void Browser::refreshAccountPage() {
@@ -160,7 +220,7 @@ void Browser::cancel() {
 }
 
 bool Browser::canResume(const QString &route, const MediaItem &item) const {
-    return hasPage_ && route == route_ && item.id == item_.id && item.title == item_.title
+    return canResumeRoute(route) && item.id == item_.id && item.title == item_.title
         && item.instanceId == item_.instanceId && item.extra == item_.extra;
 }
 
@@ -180,6 +240,30 @@ void Browser::showSearchDraft() {
     view_->setMessage(tr("Search"), tr("Search settings changed. Press Enter in the search box to search again."));
 }
 
+QStringList Browser::musicGenres() {
+    QStringList labels;
+    for (const auto &genre : genreChoices)
+        labels.append(tr(genre.label));
+    return labels;
+}
+
+QStringList Browser::musicMoods() {
+    QStringList labels;
+    for (const auto &mood : moodChoices)
+        labels.append(tr(mood.label));
+    return labels;
+}
+
+MediaItem Browser::musicSection(const QString &section, const QString &choice) {
+    MediaItem item;
+    item.extra["musicSection"] = section;
+    if (section == "genres")
+        item.extra["genre"] = choice.isEmpty() ? tr(genreChoices[0].label) : choice;
+    else if (section == "mood")
+        item.extra["mood"] = choice;
+    return item;
+}
+
 void Browser::open(const QString &route, const MediaItem &item) {
     cancel();
     route_ = route;
@@ -189,7 +273,8 @@ void Browser::open(const QString &route, const MediaItem &item) {
     query_ = {};
     music_ = route == "music" || route == "music-search" || route == "album" || route == "radio"
         || (route == "playlist" && item.extra.value("music").toBool());
-    const bool accountPlaylist = route == "playlist" && item.extra.value("authenticated").toBool();
+    const bool accountPlaylist = item.extra.value("authenticated").toBool()
+        && !item.extra.value("fromChannel").toBool();
     if (route.startsWith(playlistPrefix)) {
         title_ = route.mid(playlistPrefix.size());
         collection_ = route;
@@ -199,7 +284,7 @@ void Browser::open(const QString &route, const MediaItem &item) {
         reload();
         return;
     }
-    view_->setRoute(accountPlaylist ? QStringLiteral("account-playlist") : route, item);
+    view_->setRoute(route == "playlist" && accountPlaylist ? QStringLiteral("account-playlist") : route, item);
     if (route == "playlists") {
         showPlaylists();
         return;
@@ -215,7 +300,7 @@ void Browser::open(const QString &route, const MediaItem &item) {
     } else if (route == "local-feed") {
         title_ = tr("On-device feed");
     } else if (route == "subscriptions") {
-        title_ = tr("Subscriptions");
+        title_ = tr("Channels");
         collection_ = "subscriptions";
     } else if (route == "favorites") {
         title_ = tr("Favorites");
@@ -242,7 +327,7 @@ void Browser::open(const QString &route, const MediaItem &item) {
             query_.options["music"] = true;
         query_.id = item.id;
         query_.instanceId = item.instanceId;
-        if (item.extra.value("authenticated").toBool())
+        if (accountPlaylist)
             query_.options["authenticated"] = true;
         if (item.extra.value("mix").toBool())
             query_.options["mix"] = true;
@@ -257,11 +342,26 @@ void Browser::open(const QString &route, const MediaItem &item) {
     } else if (route == "account-subscriptions") {
         title_ = tr("Account subscriptions");
         query_.type = QueryType::Subscriptions;
+    } else if (route == "music" && (item.extra.value("musicSection") == "genres"
+                                   || item.extra.value("musicSection") == "mood")) {
+        const bool mood = item.extra.value("musicSection") == "mood";
+        title_ = mood ? tr("Music") : tr("Genres");
+        query_.type = QueryType::MusicSearch;
+        query_.options["type"] = "songs";
+        const auto label = item.extra.value(mood ? "mood" : "genre").toString();
+        const auto choices = mood ? std::span<const MusicChoice>(moodChoices) : std::span<const MusicChoice>(genreChoices);
+        for (const auto &choice : choices) {
+            if (label == tr(choice.label)) {
+                query_.text = choice.query ? QString::fromUtf8(choice.query)
+                                           : QString::fromUtf8(choice.label).toLower() + " music";
+                break;
+            }
+        }
     } else if (route == "music") {
         title_ = tr("Music");
         query_.type = QueryType::MusicHome;
     } else if (route == "feed") {
-        title_ = tr("Subscription feed");
+        title_ = tr("Subscriptions");
         query_.type = QueryType::Feed;
     } else if (route == "trending") {
         title_ = tr("Trending");
@@ -277,6 +377,13 @@ void Browser::reload() {
     cancel();
     if (route_.isEmpty())
         return;
+    if (route_ == "music" && item_.extra.value("musicSection") == "onRepeat")
+        return refreshOnRepeat();
+    if (route_ == "music" && query_.type == QueryType::MusicSearch && query_.text.isEmpty()) {
+        view_->setMessage(title_, item_.extra.value("musicSection") == "mood"
+                                    ? tr("Choose a mood to see songs.") : tr("Choose a genre to see songs."));
+        return;
+    }
     if (route_ == "local-feed") {
         subscriptions_->open(item_.id);
         return;
@@ -313,9 +420,9 @@ void Browser::reload() {
     query_.instanceId = item_.instanceId;
     if (route_ == "feed" || route_.startsWith("account-"))
         query_.instanceId = instances.first().id;
-    if (query_.type == QueryType::Trending || query_.type == QueryType::MusicHome)
+    if (query_.type == QueryType::Trending || route_ == "music")
         query_.options["region"] = store_.setting("country", "US").toString();
-    if ((route_ == "home" || route_ == "music" || route_ == "trending")
+    if ((route_ == "home" || query_.type == QueryType::MusicHome || route_ == "trending")
         && store_.setting("discoveryCache", false).toBool() && !store_.setting("incognito", false).toBool())
         query_.options["discoveryCache"] = true;
     else
@@ -370,7 +477,7 @@ void Browser::receive(quint64 id, const Result &result) {
         showError(result.error);
         return;
     }
-    const bool discover = !hasPage_ && !preview && (route_ == "home" || route_ == "music")
+    const bool discover = !hasPage_ && !preview && (route_ == "home" || query_.type == QueryType::MusicHome)
         && result.continuation.isEmpty() && result.extra.value("cachedAt").toInteger() <= 0;
     Items items = result.items;
     if (route_ == "playlist" || route_ == "album") {
@@ -440,6 +547,8 @@ void Browser::receive(quint64 id, const Result &result) {
         if (route_ == "radio" && !items.isEmpty() && items.first().id == item_.id)
             items.removeFirst();
         auto subtitle = query_.text.isEmpty() ? item_.author : query_.text;
+        if (route_ == "music" && query_.type == QueryType::MusicSearch)
+            subtitle = item_.extra.value(item_.extra.value("musicSection") == "mood" ? "mood" : "genre").toString();
         const auto cachedAt = result.extra.value("cachedAt").toInteger();
         if (cachedAt > 0 && query_.options.value("discoveryCache").toBool()) {
             const auto saved = QLocale().toString(QDateTime::fromMSecsSinceEpoch(cachedAt), QLocale::ShortFormat);
@@ -573,21 +682,6 @@ void Browser::addToPlaylist(MediaItem item) {
     app_.notice(tr("Saved to %1").arg(target.mid(playlistPrefix.size())));
 }
 
-void Browser::move(const MediaItem &item, int delta) {
-    if (!collection_.startsWith(playlistPrefix))
-        return;
-    auto items = store_.items(collection_);
-    for (int i = 0; i < items.size(); ++i) {
-        if (items.at(i).key() == item.key()) {
-            if (i + delta >= 0 && i + delta < items.size()) {
-                items.move(i, i + delta);
-                store_.replace(collection_, items);
-            }
-            return;
-        }
-    }
-}
-
 void Browser::pageAction(const QString &name) {
     if (accountHistory_->handle(name) || accountPlaylists_->handle(name))
         return;
@@ -666,7 +760,9 @@ void Browser::pageAction(const QString &name) {
 }
 
 void Browser::activate(const MediaItem &item) {
-    if (route_ == "search-history" && (item.id.startsWith("music:") || item.id.startsWith("watch:"))) {
+    if (item.kind == Kind::Channel || item.kind == Kind::Artist || item.kind == Kind::Comment) {
+        action("channel", item);
+    } else if (route_ == "search-history" && (item.id.startsWith("music:") || item.id.startsWith("watch:"))) {
         emit openRequested(item.id.startsWith("music:") ? "music-search" : "search", item);
     } else if (item.kind == Kind::Playlist) {
         if (route_ == "playlists" && item.id.startsWith(playlistPrefix))
@@ -675,8 +771,6 @@ void Browser::activate(const MediaItem &item) {
             emit openRequested("playlist", item);
     } else if (item.kind == Kind::Album) {
         emit openRequested("album", item);
-    } else if (item.kind == Kind::Channel || item.kind == Kind::Artist) {
-        emit openRequested("channel", item);
     } else if (item.isAudio() || item.kind == Kind::LocalVideo || item.url.isLocalFile()
                || (item.kind == Kind::Video && !item.extra.value("isUpcoming").toBool()
                    && store_.setting("autoplayVideoOnLoad", true).toBool()
@@ -738,8 +832,10 @@ void Browser::action(const QString &name, const MediaItem &item) {
         emit app_.shareRequested(item);
     else if (name == "remove" && !collection_.isEmpty())
         store_.remove(collection_, item);
-    else if (name == "move-up" || name == "move-down")
-        move(item, name == "move-up" ? -1 : 1);
+    else if (name == "move-up")
+        store_.movePlaylistItem(collection_, item, Store::PlaylistMove::Up);
+    else if (name == "move-down")
+        store_.movePlaylistItem(collection_, item, Store::PlaylistMove::Down);
     else if (name == "hide" || name == "block-channel") {
         if (name == "hide") {
             recordRecommendationHide(store_, item);
@@ -772,8 +868,15 @@ void Browser::action(const QString &name, const MediaItem &item) {
             recordMusicSave(store_, item, false);
             app_.notice(name == "later" ? tr("Saved to Watch later") : tr("Added to favorites"));
         }
-    } else if (name == "channel" && !item.authorId.isEmpty()) {
-        emit openRequested("channel", creatorFor(item));
+    } else if (name == "channel") {
+        auto creator = item.kind == Kind::Channel || item.kind == Kind::Artist ? item : creatorFor(item);
+        if (creator.id.trimmed().isEmpty())
+            return;
+        if (item.kind == Kind::Album || (item.kind == Kind::Playlist && item.extra.value("music").toBool()))
+            creator.kind = Kind::Artist;
+        if (item.kind == Kind::Comment && item.author.trimmed().isEmpty() && !item.title.trimmed().isEmpty())
+            creator.title = item.title;
+        emit openRequested("channel", creator);
     } else if (name == "copy-link") {
         const auto url = itemLink(item);
         if (url.isEmpty())

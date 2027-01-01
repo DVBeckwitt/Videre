@@ -504,6 +504,8 @@ class Library final : public QObject {
                         app.playQueue(items, action.playIndex);
                     else {
                         app.enqueue(items, next);
+                        if (token != playEpoch)
+                            return;
                         app.notice(next ? tr("Playing %n track(s) next.", nullptr, int(items.size()))
                                         : tr("Added %n track(s) to the queue.", nullptr, int(items.size())));
                     }

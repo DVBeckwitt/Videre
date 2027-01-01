@@ -6,11 +6,13 @@
 #include "PlaylistResume.h"
 #include "Settings.h"
 #include "Theme.h"
+#include "TouchScroll.h"
 #include "VideoFilters.h"
 #include "core/community.h"
 #include "core/discovery.h"
 #include "core/durable.h"
 #include "core/modules.h"
+#include "core/seek_step.h"
 #include "recommendations/preferences.h"
 #include "recommendations/profile_signals.h"
 
@@ -26,14 +28,21 @@
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
 #include <QRandomGenerator>
 #include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSet>
 #include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <chrono>
@@ -50,6 +59,7 @@ struct Location {
     QString route;
     MediaItem item;
     bool searchDraft = false;
+    QVariantMap channelState = {};
 
     bool isSearch() const { return route == "search" || route == "music-search"; }
     bool isDetail() const { return route == "details" || route == "channel"; }
@@ -64,6 +74,24 @@ struct Location {
     }
 };
 
+MediaItem musicPage(const QString &route) {
+    MediaItem item;
+    item.extra["music"] = true;
+    const auto prefix = QStringLiteral("playlist:");
+    if (route.startsWith(prefix)) {
+        item.kind = Kind::Playlist;
+        item.id = route;
+        item.title = route.sliced(prefix.size());
+    }
+    return item;
+}
+
+bool hasLocalPlaylist(const Store &store, const MediaItem &item) {
+    const auto prefix = QStringLiteral("playlist:");
+    return item.kind == Kind::Playlist && item.id.startsWith(prefix) && item.id.size() > prefix.size()
+        && (store.contains("playlists", item) || store.count(item.id) > 0);
+}
+
 const QMap<Page, QString> pageRoutes{
     {Page::Home, "home"}, {Page::Music, "music"}, {Page::Subscriptions, "subscriptions"},
     {Page::Playlists, "playlists"}, {Page::History, "history"}, {Page::WatchLater, "later"},
@@ -73,96 +101,481 @@ const QMap<Page, QString> pageRoutes{
 
 void updateTheme(Store &store) {
     applyTheme(store.setting("theme", "dark").toString(), store.setting("palette", "purple").toString(),
-               store.setting("blackBackground", false).toBool());
+               store.setting("blackBackground", false).toBool(), store.setting("reduceMotion", false).toBool());
 }
 
 bool partialPlayback(qint64 positionMs, qint64 durationMs) {
     return positionMs > 0 && positionMs < durationMs - durationMs / 10;
 }
 
-class FlowWatchLayout final : public QWidget {
+class FlowWatchLayout final : public QScrollArea {
 public:
     FlowWatchLayout(QStackedWidget *pages, Details *details, QWidget *metadata)
-        : pages_(pages), details_(details), metadata_(metadata) {
-        row_->setContentsMargins(0, 0, 0, 0);
-        row_->setSpacing(paneGap);
+        : pages_(pages), details_(details), metadata_(metadata), body_(details->watchBody()) {
+        setObjectName("watchScroll");
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setFocusPolicy(Qt::NoFocus);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        setWidget(row_);
+        row_->setAutoFillBackground(false);
+        body_->installEventFilter(this);
+        row_->setObjectName("watchColumns");
+        below_->setObjectName("theaterColumns");
         column_->setChildrenCollapsible(false);
+        column_->setHandleWidth(12);
         column_->addWidget(pages_);
-        row_->addWidget(column_, 1);
+        column_->addWidget(below_);
+        below_->hide();
+        discussion_->setMinimumWidth(1);
+        discussion_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        discussionLayout_->setContentsMargins(0, 0, 0, 0);
+        below_->addWidget(discussion_);
+        row_->addWidget(column_);
+        auto *handle = column_->handle(1);
+        handle->setToolTip(tr("Drag to resize the video. Double-click to reset."));
+        handle->installEventFilter(this);
+        connect(column_, &QSplitter::splitterMoved, this, [this](int position, int) {
+            if (!active() || theater_ || viewport()->height() <= 0)
+                return;
+            playerShare_ = double(position) / viewport()->height();
+            applySplit();
+        });
+        connect(details_, &Details::relatedAvailable, this, [this] {
+            if (active())
+                updatePane();
+        });
+        for (auto *split : {row_, below_}) {
+            split->setHandleWidth(paneGap);
+            auto *host = new QWidget;
+            host->setMinimumWidth(minimumRail);
+            host->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+            auto *rail = new QVBoxLayout(host);
+            rail->setContentsMargins(0, 0, 0, 0);
+            split->addWidget(host);
+            split->setCollapsible(0, false);
+            split->setStretchFactor(0, 1);
+            host->hide();
+            auto *grip = split->handle(1);
+            grip->setToolTip(tr("Drag to resize suggestions. Double-click to reset."));
+            grip->installEventFilter(this);
+            auto *toggle = new QToolButton(grip);
+            toggle->setObjectName(split == row_ ? "toggleRelated" : "toggleTheaterRelated");
+            toggle->setCursor(Qt::PointingHandCursor);
+            toggle->setAutoRaise(true);
+            toggle->setGeometry(0, 4, paneGap, 30);
+            connect(toggle, &QToolButton::clicked, this, [this] {
+                collapsed_ = !collapsed_;
+                applyRail();
+                applySplit();
+            });
+            connect(split, &QSplitter::splitterMoved, this, [this, split] {
+                const auto size = split->sizes().last();
+                const bool collapsed = size == 0;
+                if (!collapsed)
+                    railWidth_ = size;
+                if (std::exchange(collapsed_, collapsed) != collapsed) {
+                    updateToggle();
+                    applySplit();
+                }
+            });
+        }
     }
 
-    bool active() const { return details_->parentWidget() == column_; }
+    bool active() const { return details_->parentWidget() == discussion_; }
+
+    void setTheater(bool enabled) {
+        theater_ = enabled;
+        if (!active())
+            return;
+        if (auto *focus = QApplication::focusWidget(); focus && isAncestorOf(focus) && !pages_->isAncestorOf(focus))
+            focus->clearFocus();
+        verticalScrollBar()->setValue(0);
+        updateCorners();
+        updatePane();
+    }
+
+    void resetSplit() {
+        railWidth_.reset();
+        collapsed_ = false;
+        playerShare_.reset();
+        if (active())
+            updatePane();
+    }
 
     void open(const MediaItem &item) {
-        clear();
-        pages_->removeWidget(details_);
-        column_->addWidget(details_);
-        if (metadata_)
-            metadata_->hide();
-        details_->setMinimumHeight(4 * details_->fontMetrics().lineSpacing());
+        if (!active()) {
+            enableTouchScroll(this);
+            pages_->removeWidget(details_);
+            discussionLayout_->addWidget(details_);
+            if (metadata_)
+                metadata_->hide();
+            discussion_->setMinimumHeight(4 * details_->fontMetrics().lineSpacing());
+            below_->show();
+            setupCorners();
+            updateCorners();
+            verticalScrollBar()->setValue(0);
+        }
         details_->showVideo(item, true);
         details_->show();
         updatePane();
-        column_->setSizes({height() * 2 / 3, height() / 3});
     }
 
     void clear() {
         if (!active())
             return;
-        dock(false);
+        QScroller::scroller(viewport())->stop();
+        QScroller::ungrabGesture(viewport());
+        dock(nullptr);
         details_->clear();
         details_->hide();
-        details_->setMinimumHeight(0);
+        below_->hide();
         pages_->addWidget(details_);
+        updateCorners();
         pages_->setMinimumHeight(0);
+        pages_->setMaximumHeight(QWIDGETSIZE_MAX);
+        verticalScrollBar()->setValue(0);
+        row_->resize(viewport()->size());
         if (metadata_)
             metadata_->show();
     }
 
 protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object == body_) {
+            if (active() && event->type() == QEvent::LayoutRequest)
+                applySplit();
+            return false;
+        }
+        if (object == controls_) {
+            if (event->type() == QEvent::ParentChange)
+                updateCorners();
+            return false;
+        }
+        const bool vertical = object == column_->handle(1);
+        if (!vertical && (!docked_ || object != docked_->handle(1)))
+            return QScrollArea::eventFilter(object, event);
+        if (event->type() == QEvent::Paint)
+            return true;
+        if (!vertical) {
+            if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove) {
+                const auto *mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->buttons().testFlag(Qt::LeftButton)) {
+                    const auto point = docked_->mapFromGlobal(mouse->globalPosition().toPoint());
+                    const int x = QStyle::visualPos(docked_->layoutDirection(), docked_->rect(), point).x();
+                    if (mouse->button() == Qt::LeftButton)
+                        railGrip_ = x - docked_->widget(0)->width();
+                    else if (railGrip_)
+                        docked_->resizeFirst(x - *railGrip_);
+                    return true;
+                }
+            }
+            if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::UngrabMouse
+                || event->type() == QEvent::Hide) {
+                railGrip_.reset();
+                return event->type() == QEvent::MouseButtonRelease;
+            }
+        }
+        if (event->type() == QEvent::MouseButtonDblClick
+            && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+            if (vertical) {
+                playerShare_.reset();
+            } else {
+                collapsed_ = false;
+                railWidth_.reset();
+                applyRail();
+            }
+            applySplit();
+            return true;
+        }
+        return false;
+    }
+
     void resizeEvent(QResizeEvent *event) override {
-        QWidget::resizeEvent(event);
+        QScrollArea::resizeEvent(event);
         if (active())
             updatePane();
+        else
+            row_->resize(viewport()->size());
+    }
+
+    void wheelEvent(QWheelEvent *event) override {
+        const int pixels = event->pixelDelta().y();
+        if (!active() || event->angleDelta().y() || !pixels) {
+            QScrollArea::wheelEvent(event);
+            return;
+        }
+        auto *bar = verticalScrollBar();
+        bar->setValue(bar->value() - pixels);
+        event->accept();
     }
 
 private:
-    void updatePane() {
-        const int available = height() - details_->minimumHeight() - column_->handleWidth();
-        const int playerHeight = pages_->currentWidget()->minimumSizeHint().height();
-        pages_->setMinimumHeight(qMax(0, qMin(available, playerHeight)));
-        const QSize viewport = window()->size();
-        const bool wide = viewport.height() >= 480 && viewport.width() >= 840
-            && viewport.width() > viewport.height() && width() >= 2 * paneWidth + paneGap;
-        dock(wide && !details_->relatedPane()->isHidden());
+    class Divider final : public QSplitter {
+    public:
+        using QSplitter::QSplitter;
+        void resizeFirst(int size) { moveSplitter(size, 1); }
+    };
+
+    class Corner final : public QWidget {
+    public:
+        Corner(FlowWatchLayout &watch, QWidget *parent, bool leading)
+            : QWidget(parent), watch_(watch), leading_(leading) {
+            setFixedSize(24, 24);
+            setAttribute(Qt::WA_AcceptTouchEvents);
+            setFocusPolicy(Qt::TabFocus);
+            setAccessibleName(tr("Resize video"));
+            setToolTip(tr("Drag to resize the video. Double-click to reset."));
+            updateDirection();
+        }
+
+    private:
+        bool left() const { return leading_ != isRightToLeft(); }
+
+        void updateDirection() {
+            setObjectName(left() ? "watchResizeLeft" : "watchResizeRight");
+            setCursor(left() ? Qt::SizeBDiagCursor : Qt::SizeFDiagCursor);
+        }
+
+        void resizePlayer(QSize start, QPoint delta) {
+            const int targetWidth = start.width() + (left() ? -delta.x() : delta.x());
+            const int targetHeight = start.height() + delta.y();
+            if (watch_.docked_ && targetWidth != watch_.pages_->width())
+                watch_.row_->resizeFirst(targetWidth);
+            if (targetHeight != watch_.pages_->height())
+                watch_.column_->resizeFirst(targetHeight);
+        }
+
+        bool event(QEvent *event) override {
+            switch (event->type()) {
+            case QEvent::LayoutDirectionChange:
+                updateDirection();
+                break;
+            case QEvent::Enter:
+            case QEvent::Leave:
+                update();
+                break;
+            case QEvent::MouseButtonDblClick:
+                if (static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+                    origin_.reset();
+                    watch_.resetSplit();
+                    return true;
+                }
+                break;
+            case QEvent::MouseButtonPress:
+            case QEvent::TabletPress:
+                if (static_cast<QSinglePointEvent *>(event)->button() != Qt::LeftButton)
+                    break;
+                [[fallthrough]];
+            case QEvent::TouchBegin:
+            case QEvent::TouchUpdate:
+            case QEvent::MouseMove:
+            case QEvent::TabletMove: {
+                auto *pointer = static_cast<QPointerEvent *>(event);
+                if (pointer->pointCount() != 1) {
+                    origin_.reset();
+                    return true;
+                }
+                const auto position = pointer->point(0).globalPosition().toPoint();
+                if (pointer->isBeginEvent()) {
+                    origin_ = position;
+                    start_ = watch_.pages_->size();
+                    update();
+                } else if (origin_) {
+                    resizePlayer(start_, position - *origin_);
+                }
+                event->accept();
+                return true;
+            }
+            case QEvent::TouchEnd:
+            case QEvent::TouchCancel:
+            case QEvent::MouseButtonRelease:
+            case QEvent::TabletRelease:
+                origin_.reset();
+                update();
+                event->accept();
+                return true;
+            case QEvent::Hide:
+            case QEvent::WindowDeactivate:
+            case QEvent::UngrabMouse:
+                origin_.reset();
+                update();
+                break;
+            default:
+                break;
+            }
+            return QWidget::event(event);
+        }
+
+        void keyPressEvent(QKeyEvent *event) override {
+            const int step = fontMetrics().lineSpacing();
+            QPoint delta;
+            switch (event->key()) {
+            case Qt::Key_Home: watch_.resetSplit(); return;
+            case Qt::Key_Up: delta.setY(-step); break;
+            case Qt::Key_Down: delta.setY(step); break;
+            case Qt::Key_Left: delta.setX(-step); break;
+            case Qt::Key_Right: delta.setX(step); break;
+            default: QWidget::keyPressEvent(event); return;
+            }
+            resizePlayer(watch_.pages_->size(), delta);
+        }
+
+        void paintEvent(QPaintEvent *) override {
+            if (!underMouse() && !hasFocus() && !origin_)
+                return;
+            QPainter painter(this);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setPen(QPen(palette().highlight(), 2, Qt::SolidLine, Qt::RoundCap));
+            if (left()) {
+                painter.translate(width(), 0);
+                painter.scale(-1, 1);
+            }
+            for (int offset : {6, 12})
+                painter.drawLine(18 - offset, 18, 18, 18 - offset);
+        }
+
+        FlowWatchLayout &watch_;
+        bool leading_;
+        std::optional<QPoint> origin_;
+        QSize start_;
+    };
+
+    void setupCorners() {
+        if (leading_)
+            return;
+        auto *page = pages_->currentWidget();
+        auto *timeline = page->findChild<QHBoxLayout *>("watchTimeline");
+        if (!timeline)
+            return;
+        leading_ = new Corner(*this, timeline->parentWidget(), true);
+        trailing_ = new Corner(*this, timeline->parentWidget(), false);
+        timeline->insertWidget(0, leading_);
+        timeline->addWidget(trailing_);
+        controls_ = page->findChild<QWidget *>("playerControls");
+        if (controls_)
+            controls_->installEventFilter(this);
     }
 
-    void dock(bool enabled) {
-        if (docked_ == enabled)
+    void updateCorners() {
+        if (!leading_)
             return;
-        docked_ = enabled;
+        const bool visible = active() && !theater_ && (!controls_ || controls_->window() == window());
+        leading_->setVisible(visible);
+        trailing_->setVisible(visible);
+    }
+
+    void updateToggle() {
+        auto *toggle = docked_->handle(1)->findChild<QToolButton *>();
+        const auto label = collapsed_ ? tr("Show suggestions") : tr("Hide suggestions");
+        toggle->setAccessibleName(label);
+        toggle->setToolTip(label);
+        toggle->setArrowType(collapsed_ != isRightToLeft() ? Qt::LeftArrow : Qt::RightArrow);
+    }
+
+    int preferredRail() const {
+        const int width = viewport()->width();
+        const int maximum = qMax(minimumRail, width - paneGap - minimumPlayer);
+        return qBound(minimumRail, railWidth_.value_or(qMin(qRound(width * 0.29), 480)), maximum);
+    }
+
+    void applyRail() {
+        if (!docked_)
+            return;
+        const int available = qMax(0, viewport()->width() - paneGap);
+        const int maximum = qMax(minimumRail, available - minimumPlayer);
+        docked_->widget(1)->setMaximumWidth(maximum);
+        const int suggestions = collapsed_ ? 0 : preferredRail();
+        const int mainWidth = available - suggestions;
+        if (docked_->widget(0)->width() != mainWidth)
+            docked_->setSizes({mainWidth, suggestions});
+        updateToggle();
+    }
+
+    void applySplit() {
+        const auto size = viewport()->size();
+        if (size.isEmpty() || !active())
+            return;
+        const int gap = column_->handleWidth();
+        const int maximum = qMax(1, size.height() - discussion_->minimumHeight() - gap);
+        const int minimum = qMin(maximum, qMax(minimumPlayerHeight, pages_->currentWidget()->minimumSizeHint().height()));
+        const int fullHeight = qMin(qRound(size.width() * 9. / 16), qRound(size.height() * 0.86));
+        int requested = fullHeight;
+        if (!theater_) {
+            if (playerShare_)
+                requested = qRound(*playerShare_ * size.height());
+            else if (wide())
+                requested = qMin(qRound((size.width() - preferredRail() - paneGap) * 9. / 16),
+                                 qRound(size.height() * 0.72));
+            else
+                requested = qRound(fullHeight * 0.75);
+        }
+        const int videoHeight = qBound(minimum, requested, maximum);
+        const int content = qMax(discussion_->minimumHeight(), body_->minimumSizeHint().height());
+        const int related = docked_ && !collapsed_ ? details_->relatedPane()->minimumSizeHint().height() : 0;
+        const int railTop = theater_ ? videoHeight + gap : 0;
+        const int height = qMax(size.height(), qMax(videoHeight + gap + content, railTop + related));
+        pages_->setMinimumHeight(minimum);
+        pages_->setMaximumHeight(maximum);
+        row_->resize(size.width(), height);
+        if (pages_->height() != videoHeight)
+            column_->setSizes({videoHeight, height - gap - videoHeight});
+    }
+
+    bool wide() const {
+        return viewport()->width() >= minimumPlayer + minimumRail + paneGap
+            && window()->width() >= 840 && window()->width() > window()->height();
+    }
+
+    void updatePane() {
+        column_->handle(1)->setEnabled(!theater_);
+        dock(wide() && !details_->relatedPane()->isHidden() ? (theater_ ? below_ : row_) : nullptr);
+        applySplit();
+        applyRail();
+    }
+
+    void dock(Divider *target) {
+        if (docked_ == target)
+            return;
         auto *pane = details_->relatedPane();
-        if (enabled) {
-            details_->setRelatedDocked(true);
-            pane->setFixedWidth(paneWidth);
-            row_->addWidget(pane);
+        if (docked_) {
+            auto *host = docked_->widget(1);
+            host->layout()->removeWidget(pane);
+            host->hide();
+        }
+        docked_ = target;
+        details_->setRelatedDocked(target != nullptr);
+        if (target) {
+            auto *host = target->widget(1);
+            host->layout()->addWidget(pane);
+            host->show();
             pane->show();
-        } else {
-            row_->removeWidget(pane);
-            pane->setMinimumWidth(0);
-            pane->setMaximumWidth(QWIDGETSIZE_MAX);
-            details_->setRelatedDocked(false);
         }
     }
 
-    static constexpr int paneWidth = 360;
+    static constexpr int minimumPlayer = 464;
+    static constexpr int minimumRail = 248;
     static constexpr int paneGap = 24;
+    static constexpr int minimumPlayerHeight = 200;
+    std::optional<double> playerShare_;
+    std::optional<int> railGrip_;
+    Corner *leading_ = nullptr;
+    Corner *trailing_ = nullptr;
+    QWidget *controls_ = nullptr;
     QStackedWidget *pages_;
     Details *details_;
     QWidget *metadata_;
-    QHBoxLayout *row_ = new QHBoxLayout(this);
-    QSplitter *column_ = new QSplitter(Qt::Vertical);
-    bool docked_ = false;
+    QWidget *body_;
+    Divider *row_ = new Divider(Qt::Horizontal);
+    Divider *column_ = new Divider(Qt::Vertical);
+    Divider *below_ = new Divider(Qt::Horizontal);
+    Divider *docked_ = nullptr;
+    QWidget *discussion_ = new QWidget;
+    QVBoxLayout *discussionLayout_ = new QVBoxLayout(discussion_);
+    std::optional<int> railWidth_;
+    bool collapsed_ = false;
+    bool theater_ = false;
 };
 
 class MainWindow final : public QMainWindow {
@@ -183,22 +596,31 @@ private:
     void setupShortcuts();
     void showShortcuts();
     void syncLayout();
+    void setTheater(bool enabled);
+    void setWatchNavigation(bool watching);
     void syncTransport();
     void showPlayingVideo();
     void updateDiscovery();
     void renderDiscovery();
+    void openHome(bool music);
+    void openMusicDestination(const QString &id);
+    void showMusicMoods();
+    bool musicSectionUnavailable() const;
     void refreshRoute(const QString &route);
     Items continuingVideos() const;
     void updateSidebar();
+    void openSidebarRoute(const QString &route);
     void openStartupPage();
     void toggleQueue();
     void windowAction(const QString &action);
     void setProfile();
     void manageProfiles();
     void resetProfile();
-    void retireSearch(bool discardDrafts);
+    enum class SearchReset { Scope, Instances, LeavePrivate };
+    void retireSearch(SearchReset reason);
     void search(const QString &text, bool music);
     void navigate(Page page, const MediaItem &item);
+    Location currentLocation() const;
     void showLocation(const Location &location, bool allowResume = false);
     void go(const QString &route, const MediaItem &item = {});
     void back();
@@ -212,12 +634,16 @@ private:
     Views views_;
     Sidebar *sidebar_ = new Sidebar;
     Header *header_ = new Header;
+    DiscoveryBar *musicMoods_ = new DiscoveryBar(nullptr, "music");
+    MusicBar *musicBar_ = new MusicBar(musicMoods_);
     DiscoveryBar *discovery_ = new DiscoveryBar;
+    QPushButton *customizeHome_ = new QPushButton(tr("Customize Home…"));
     QStackedWidget *stack_ = new QStackedWidget;
     Catalog *catalog_;
     Browser *browser_;
     Details *details_;
     FlowWatchLayout *watch_;
+    QSet<QString> signedInInstances_;
     bool watchRetired_ = false;
     Settings *settings_ = nullptr;
     QWidget *noticeArea_ = new QWidget;
@@ -225,11 +651,12 @@ private:
     QTimer noticeTimer_;
     QTimer continueRefresh_;
     std::optional<QStringList> homeTopics_;
-    static constexpr int expandedSidebarThreshold = 960;
-    bool compact_ = false;
-    bool narrowExpanded_ = false;
+    bool sidebarHidden_ = false;
+    std::optional<bool> watchSidebarHidden_;
     bool queueOpen_ = false;
     bool wasMaximized_ = false;
+    bool theater_ = false;
+    bool preferTheater_ = true;
     Location current_;
     QList<Location> history_;
     QList<Location> forward_;
@@ -239,7 +666,7 @@ private:
 MainWindow::MainWindow(App &app, const Views &views)
     : app_(app), store_(app.store()), views_(views), catalog_(new Catalog(app)),
       browser_(new Browser(app, catalog_)), details_(new Details(app)) {
-    setWindowTitle(QStringLiteral("Videre (Beta)"));
+    setWindowTitle(QStringLiteral("Videre"));
     setObjectName("mainWindow");
     const auto edge = style()->pixelMetric(QStyle::PM_LayoutLeftMargin, nullptr, this);
     const auto title = style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, this);
@@ -250,18 +677,20 @@ MainWindow::MainWindow(App &app, const Views &views)
     setProfile();
     header_->enableSuggestions(app_);
     header_->enableVoiceInput(app_);
-    connect(sidebar_, &Sidebar::activated, this, [this](const QString &route) { go(route); });
-    connect(sidebar_, &Sidebar::toggleRequested, this, [this] {
-        if (width() < expandedSidebarThreshold)
-            narrowExpanded_ = !narrowExpanded_;
-        else {
-            compact_ = !sidebar_->isCompact();
-            store_.setSetting("compactSidebar", compact_);
+    connect(sidebar_, &Sidebar::activated, this, &MainWindow::openSidebarRoute);
+    connect(sidebar_, &Sidebar::musicActivated, this, &MainWindow::openMusicDestination);
+    const auto toggleSidebar = [this] {
+        if (!watchSidebarHidden_) {
+            store_.setSetting("sidebarHidden", !sidebarHidden_);
+            return;
         }
+        watchSidebarHidden_ = !*watchSidebarHidden_;
         syncLayout();
-    });
+    };
+    connect(sidebar_, &Sidebar::toggleRequested, this, toggleSidebar);
+    connect(header_, &Header::toggleSidebarRequested, this, toggleSidebar);
     connect(header_, &Header::backRequested, this, &MainWindow::back);
-    connect(header_, &Header::homeRequested, this, [this](bool music) { go(music ? "music" : "home"); });
+    connect(header_, &Header::modeRequested, this, &MainWindow::openHome);
     connect(header_, &Header::searchRequested, this, [this](const QString &text, bool music) {
         const QUrl url(text, QUrl::StrictMode);
         if (url.scheme() == "http" || url.scheme() == "https")
@@ -269,9 +698,13 @@ MainWindow::MainWindow(App &app, const Views &views)
         else
             search(text, music);
     });
-    connect(header_, &Header::shortcutsRequested, this, &MainWindow::showShortcuts);
     connect(header_, &Header::profileRequested, this, &MainWindow::manageProfiles);
-    connect(browser_, &Browser::openRequested, this, &MainWindow::go);
+    connect(browser_, &Browser::openRequested, this, [this](const QString &route, const MediaItem &item) {
+        if (current_.isMusic() && route.startsWith("playlist:"))
+            go(route, musicPage(route));
+        else
+            go(route, item);
+    });
     connect(browser_, &Browser::playlistReplaced, this, [this](const QString &previous, const QString &destination) {
         auto shortcuts = store_.setting("musicPlaylistShortcuts").toStringList();
         if (shortcuts.contains(previous)) {
@@ -286,7 +719,7 @@ MainWindow::MainWindow(App &app, const Views &views)
         if (!history_.isEmpty() && history_.last().route == destination)
             history_.removeLast();
         forward_.clear();
-        showLocation({destination, {}});
+        showLocation({destination, current_.isMusic() ? musicPage(destination) : MediaItem{}});
     });
     connect(catalog_, &Catalog::playAllRequested, this, &MainWindow::playAll);
     connect(details_, &Details::activated, browser_, &Browser::activate);
@@ -301,13 +734,22 @@ MainWindow::MainWindow(App &app, const Views &views)
         showPlayingVideo();
     });
     connect(&app_, &App::stateChanged, this, [this](const PlayerState &state) {
+        if (state.item.isAudio() || state.casting || state.status == PlaybackStatus::Stopped
+            || state.status == PlaybackStatus::Error) {
+            setTheater(false);
+            setWatchNavigation(false);
+        }
         if (watch_->active() && (state.item.kind != Kind::Video || state.item.id != current_.item.id
                                  || state.item.instanceId != current_.item.instanceId))
             watch_->clear();
         syncTransport();
     });
     connect(&app_, &App::queueChanged, this, &MainWindow::syncTransport);
-    connect(&app_, &App::accountSessionChanged, this, [this](const QString &instanceId) {
+    connect(&app_, &App::accountSessionChanged, this, [this](const QString &instanceId, bool signedIn) {
+        if (signedIn)
+            signedInInstances_.insert(instanceId);
+        else
+            signedInInstances_.remove(instanceId);
         const auto &playing = app_.state().item;
         if (playing.kind == Kind::Video && playing.instanceId == instanceId && authenticatedOrigin(playing.extra)) {
             watchRetired_ = true;
@@ -335,28 +777,43 @@ MainWindow::MainWindow(App &app, const Views &views)
         setProfile();
     });
     connect(&store_, &Store::instancesChanged, this, [this] {
-        retireSearch(false);
+        retireSearch(SearchReset::Instances);
         if (current_.route.isEmpty())
             openStartupPage();
         else if (current_.route != "local-feed" && !current_.isSearch()) {
             if (stack_->currentWidget() != catalog_)
                 browser_->clear();
-            if (stack_->currentWidget() == catalog_ || current_.isDetail())
+            if (stack_->currentWidget() == catalog_ || current_.route == "details")
                 refresh();
         }
     });
     connect(&store_, &Store::settingChanged, this, [this](const QString &key) {
-        if (key == "theme" || key == "palette" || key == "blackBackground")
+        if (key == "theme" || key == "palette" || key == "blackBackground" || key == "reduceMotion")
             updateTheme(store_);
-        if (key == "compactSidebar" || key == "sidebarOrder" || key == "hiddenSidebarItems") {
+        if (key == "sidebarHidden" || key == "sidebarOrder" || key == "hiddenSidebarItems") {
             updateSidebar();
             syncLayout();
         }
-        if ((current_.route == "home" && key == "homeSections") ||
-            (current_.route == "music" && (key == "musicSections" || key == "musicPlaylistShortcuts")))
-            updateDiscovery();
         if (changesSearchScope(key))
-            retireSearch(key == "incognito" && !store_.setting(key).toBool());
+            retireSearch(key == "incognito" && !store_.setting(key).toBool()
+                             ? SearchReset::LeavePrivate : SearchReset::Scope);
+        if (key == "incognito") {
+            for (auto *locations : {&history_, &forward_})
+                for (auto &location : *locations)
+                    if (location.route == "music")
+                        location.item = {};
+            if (current_.route == "music" && current_.item.extra.contains("musicSection"))
+                return showLocation({"music", {}});
+        }
+        if ((key == "musicSections" || key == "rememberHistory"
+             || key == "recommendations" || key == preferences::enabledKey(true)) && musicSectionUnavailable())
+            return showLocation({"music", {}});
+        if ((current_.route == "home" && key == "homeSections") ||
+            (current_.isMusic() && (key == "musicSections" || key == "musicPlaylistShortcuts")))
+            updateDiscovery();
+        if (current_.isMusic() && current_.route != "music" && (key == "incognito" ||
+            key == "rememberHistory" || key == "recommendations" || key == preferences::enabledKey(true)))
+            updateDiscovery();
         if (key == "incognito" && current_.route != "local-feed" && !current_.isSearch()) {
             if (stack_->currentWidget() != catalog_)
                 browser_->clear();
@@ -398,7 +855,7 @@ MainWindow::MainWindow(App &app, const Views &views)
         if (name == preferences::ignored)
             return refreshRoute("music");
         const bool home = current_.route == "home";
-        const bool music = current_.route == "music";
+        const bool music = current_.isMusic();
         if (!home && !music)
             return;
         if (name == "hidden" || name == "blockedChannels" || name == "favorites"
@@ -407,8 +864,9 @@ MainWindow::MainWindow(App &app, const Views &views)
         } else if (home && (name == "history" || name == "watchState")
                    && store_.setting("homeSections").toStringList().contains("continueWatching")) {
             continueRefresh_.start();
-        } else if (music && (name == "playlists" || name.startsWith("playlist:"))
-                   && !store_.setting("musicPlaylistShortcuts").toStringList().isEmpty()) {
+        } else if (music && (name == "playlists" || name.startsWith("playlist:"))) {
+            if (name != "playlists" && store_.contains("playlists", musicPage(name)))
+                return;
             updateDiscovery();
         }
     });
@@ -423,10 +881,22 @@ void MainWindow::setUpContent() {
     layout->setSpacing(0);
     auto *shell = new QHBoxLayout;
     shell->setSpacing(0);
+    sidebar_->setCompact(true);
     shell->addWidget(sidebar_);
     auto *body = new QVBoxLayout;
     body->addWidget(header_);
-    body->addWidget(discovery_);
+    musicMoods_->setObjectName("musicMoods");
+    connect(musicBar_, &MusicBar::genresRequested, this, [this] { openMusicDestination("explore"); });
+    connect(musicBar_, &MusicBar::chartsRequested, this, [this] { emit app_.windowRequested("music-charts"); });
+    body->addWidget(musicBar_);
+    auto *shortcuts = new QHBoxLayout;
+    shortcuts->addWidget(discovery_, 1);
+    customizeHome_->setObjectName("customizeHome");
+    customizeHome_->setFlat(true);
+    customizeHome_->setCursor(Qt::PointingHandCursor);
+    connect(customizeHome_, &QPushButton::clicked, this, [this] { Settings::customizeHome(app_, this); });
+    shortcuts->addWidget(customizeHome_, 0, Qt::AlignRight);
+    body->addLayout(shortcuts);
     notice_->setObjectName("notice");
     notice_->setTextFormat(Qt::PlainText);
     notice_->setWordWrap(true);
@@ -480,14 +950,31 @@ void MainWindow::manageProfiles() {
 }
 
 void MainWindow::setProfile() {
-    narrowExpanded_ = false;
+    watchSidebarHidden_.reset();
     header_->setProfile(store_.profiles().value(store_.profileId()));
     updateSidebar();
 }
 
 void MainWindow::updateSidebar() {
-    compact_ = store_.setting("compactSidebar", false).toBool();
+    sidebarHidden_ = store_.setting("sidebarHidden", false).toBool();
     sidebar_->setRoutes(store_.setting("sidebarOrder").toStringList(), store_.setting("hiddenSidebarItems").toStringList());
+}
+
+void MainWindow::setWatchNavigation(bool watching) {
+    if (watching == watchSidebarHidden_.has_value())
+        return;
+    if (watching)
+        watchSidebarHidden_ = true;
+    else
+        watchSidebarHidden_.reset();
+    syncLayout();
+}
+
+void MainWindow::openSidebarRoute(const QString &route) {
+    if (route == "feed" && !signedInInstances_.contains(store_.instances().value(0).id))
+        go("local-feed");
+    else
+        go(route);
 }
 
 void MainWindow::openStartupPage() {
@@ -495,13 +982,17 @@ void MainWindow::openStartupPage() {
     const auto &routes = sidebar_->visibleRoutes();
     const auto available = [this](const QString &id) { return !pages_.contains(id) || pages_.value(id); };
     if (routes.contains(requested) && available(requested))
-        return go(requested);
+        return openSidebarRoute(requested);
     const auto first = std::find_if(routes.cbegin(), routes.cend(), available);
-    go(first == routes.cend() ? QStringLiteral("settings") : *first);
+    openSidebarRoute(first == routes.cend() ? QStringLiteral("settings") : *first);
 }
 
 void MainWindow::resetProfile() {
+    signedInInstances_.clear();
+    preferTheater_ = true;
+    setTheater(false);
     watch_->clear();
+    watch_->resetSplit();
     current_ = {};
     updateDiscovery();
     history_.clear();
@@ -560,28 +1051,157 @@ void MainWindow::updateDiscovery() {
     renderDiscovery();
 }
 
+bool MainWindow::musicSectionUnavailable() const {
+    if (current_.route != "music" || !current_.item.extra.contains("musicSection"))
+        return false;
+    if (store_.setting("incognito", false).toBool())
+        return current_.item.extra.value("musicSection") != "genres";
+    return current_.item.extra.value("musicSection") == "onRepeat" &&
+           (!preferences::learningAllowed(store_, true) ||
+            !store_.setting("musicSections", QStringList{"onRepeat"}).toStringList().contains("onRepeat"));
+}
+
+void MainWindow::openHome(bool music) {
+    const auto route = music ? QStringLiteral("music") : QStringLiteral("home");
+    if (current_.route != route || current_.item.extra.contains("musicSection"))
+        go(route);
+    else if (queueOpen_)
+        toggleQueue();
+}
+
+void MainWindow::openMusicDestination(const QString &id) {
+    if (!current_.isMusic())
+        return;
+    if (id == "home")
+        return openHome(true);
+    if (id == "explore" || id == "onRepeat")
+        return go("music", Browser::musicSection(id == "explore" ? "genres" : "onRepeat"));
+    if (id == "library" || id == "podcasts" || id == "playlists")
+        return go(id);
+    const auto item = musicPage(id);
+    if (hasLocalPlaylist(store_, item))
+        go(id, item);
+}
+
+void MainWindow::showMusicMoods() {
+    auto labels = Browser::musicMoods();
+    const bool podcasts = views_.podcasts != nullptr;
+    if (podcasts)
+        labels.prepend(tr("Podcasts"));
+    const auto selected = labels.indexOf(current_.item.extra.value("mood").toString());
+    musicMoods_->setChoices(labels, selected);
+    musicMoods_->chosen = [this, labels, selected, podcasts](int index) {
+        if (podcasts && index == 0)
+            return openMusicDestination("podcasts");
+        go("music", index == selected ? MediaItem{} : Browser::musicSection("mood", labels.at(index)));
+    };
+}
+
 void MainWindow::renderDiscovery() {
+    const bool personalized = !store_.setting("incognito", false).toBool();
+    customizeHome_->setVisible(current_.route == "home" && personalized);
+    const auto section = current_.item.extra.value("musicSection").toString();
+    const bool music = current_.route == "music" && (personalized || section == "genres");
+    if (!music || !section.isEmpty())
+        catalog_->setMusicShelves({}, {}, current_.route == "music" && section.isEmpty());
+    const bool browseMusic = music && section != "onRepeat";
+    musicBar_->setVisible(browseMusic);
+    musicBar_->setExploring(section == "genres");
+    if (browseMusic && section != "genres")
+        showMusicMoods();
+    else {
+        musicMoods_->chosen = {};
+        musicMoods_->setChoices({});
+    }
+    QStringList musicSections;
+    QStringList shortcuts;
+    if (current_.isMusic()) {
+        if (personalized) {
+            const QStringList defaults{"onRepeat", "rediscover", "timeOfDay", "dailyMixes", "playlists"};
+            musicSections = store_.setting("musicSections", defaults).toStringList();
+            musicSections.removeDuplicates();
+        }
+        QStringList playlists;
+        if (musicSections.contains("playlists")) {
+            playlists = Browser::playlists(store_);
+            const auto saved = store_.setting("musicPlaylistShortcuts").toStringList();
+            const auto prefix = QStringLiteral("playlist:");
+            for (const auto &id : saved) {
+                if (!id.startsWith(prefix))
+                    continue;
+                const auto name = id.sliced(prefix.size());
+                if (!name.isEmpty() && playlists.contains(name) && !shortcuts.contains(name))
+                    shortcuts.append(name);
+            }
+            if (!saved.isEmpty())
+                playlists = shortcuts;
+        }
+        auto active = current_.route;
+        if (current_.route == "music")
+            active = section == "genres" ? "explore" : section == "onRepeat" ? "onRepeat" : "home";
+        sidebar_->setMusic(active, playlists, musicSections.contains("onRepeat") && preferences::learningAllowed(store_, true));
+    } else {
+        sidebar_->setMusic({}, {}, false);
+    }
     discovery_->chosen = {};
-    if ((current_.route != "home" && current_.route != "music") || store_.setting("incognito", false).toBool()) {
+    QStringList subscriptions{"feed", "local-feed", "subscriptions"};
+    QStringList labelsForSubscriptions{tr("Account feed"), tr("On-device feed"), tr("Channels")};
+    if (views_.podcasts) {
+        subscriptions << "podcasts";
+        labelsForSubscriptions << tr("RSS feeds");
+    }
+    const int selected = subscriptions.indexOf(current_.route);
+    if (selected >= 0 && (current_.route != "podcasts" || current_.item.extra.value("fromSubscriptions").toBool())) {
+        discovery_->setChoices(labelsForSubscriptions, selected);
+        discovery_->chosen = [this, subscriptions, selected](int index) {
+            if (index == selected)
+                return;
+            MediaItem item;
+            if (subscriptions.at(index) == "podcasts" || subscriptions.at(index) == "subscriptions")
+                item.extra["fromSubscriptions"] = true;
+            go(subscriptions.at(index), item);
+        };
+        return;
+    }
+    if (!music && (current_.route != "home" || !personalized)) {
         discovery_->setChoices({});
         return;
     }
 
     QStringList labels;
+    QSet<int> playable;
     QList<std::function<void()>> actions;
     auto add = [&](const QString &label, std::function<void()> action) {
         labels << label;
         actions.append(std::move(action));
     };
     if (current_.route == "home") {
-        auto sections = store_.setting("homeSections", QStringList{"topics"}).toStringList();
+        auto sections = store_.setting("homeSections", Settings::defaultHomeSections()).toStringList();
         sections.removeDuplicates();
+        const bool topics = sections.contains("topics") && !store_.instances().isEmpty();
+        const bool showChannels = sections.contains("subscriptions");
+        Items channels;
+        if ((topics && !homeTopics_) || showChannels) {
+            const auto options = profileOptions(store_, false);
+            const auto rows = options.learningEnabled ? store_.items("subscriptions") : Items{};
+            if (topics && !homeTopics_)
+                homeTopics_ = videoDiscoveryQueriesFor(app_, options, rows);
+            if (showChannels)
+                channels = discoveryFilter(app_, false)(eligibleVideoSubscriptions(rows, options));
+        }
         for (const auto &section : std::as_const(sections)) {
-            if (section == "topics" && !store_.instances().isEmpty()) {
-                if (!homeTopics_)
-                    homeTopics_ = videoDiscoveryQueriesFor(app_);
+            if (section == "topics" && topics) {
                 for (const auto &topic : std::as_const(*homeTopics_))
                     add(topic, [this, topic] { search(topic, false); });
+            } else if (section == "subscriptions") {
+                if (!channels.isEmpty()) {
+                    add(tr("Subscriptions"), [this] { go("subscriptions"); });
+                    constexpr int channelLimit = 12;
+                    for (const auto &channel : channels.mid(0, channelLimit)) {
+                        const auto label = channel.title.trimmed().isEmpty() ? channel.id : channel.title;
+                        add(label, [this, channel] { go("channel", channel); });
+                    }
+                }
             } else if (section == "continueWatching") {
                 for (const auto &item : continuingVideos()) {
                     const auto position = item.extra.value("positionMs").toInteger();
@@ -595,7 +1215,7 @@ void MainWindow::renderDiscovery() {
                     });
                 }
             } else if (section == "feed") {
-                add(tr("Feed"), [this] { go("feed"); });
+                add(tr("Account feed"), [this] { go("feed"); });
             } else if (section == "local-feed") {
                 add(tr("On-device feed"), [this] { go("local-feed"); });
             } else if (section == "offline") {
@@ -603,17 +1223,32 @@ void MainWindow::renderDiscovery() {
             }
         }
     } else {
-        const QStringList defaults{"onRepeat", "rediscover", "timeOfDay", "dailyMixes", "playlists"};
-        auto sections = store_.setting("musicSections", defaults).toStringList();
-        sections.removeDuplicates();
-        const bool useHistory = sections.contains("onRepeat") || sections.contains("rediscover")
-            || sections.contains("timeOfDay") || sections.contains("dailyMixes");
+        if (section == "onRepeat" || section == "mood") {
+            discovery_->setChoices({});
+            return;
+        }
+        if (section == "genres") {
+            const auto genres = Browser::musicGenres();
+            const int selected = genres.indexOf(current_.item.extra.value("genre").toString());
+            discovery_->setChoices(genres, selected);
+            discovery_->chosen = [this, genres, selected](int index) {
+                if (index != selected)
+                    go("music", Browser::musicSection("genres", genres.at(index)));
+            };
+            return;
+        }
+        const bool useHistory = musicSections.contains("onRepeat") || musicSections.contains("rediscover")
+            || musicSections.contains("timeOfDay") || musicSections.contains("dailyMixes");
         const auto shelves = useHistory ? musicShelvesFor(app_) : MusicShelves{};
+        catalog_->setMusicShelves(musicSections.contains("onRepeat") ? shelves.onRepeat : Items{},
+                                  musicSections.contains("rediscover") ? shelves.rediscover : Items{});
         auto play = [&](const QString &label, const Items &tracks) {
-            if (!tracks.isEmpty())
+            if (!tracks.isEmpty()) {
+                playable.insert(labels.size());
                 add(label, [this, tracks] { app_.playQueue(tracks); });
+            }
         };
-        for (const auto &section : std::as_const(sections)) {
+        for (const auto &section : std::as_const(musicSections)) {
             if (section == "onRepeat")
                 play(tr("On repeat"), shelves.onRepeat);
             else if (section == "rediscover")
@@ -630,26 +1265,12 @@ void MainWindow::renderDiscovery() {
                     play(name, mix.tracks);
                 }
             } else if (section == "playlists") {
-                auto shortcuts = store_.setting("musicPlaylistShortcuts").toStringList();
-                if (shortcuts.isEmpty())
-                    continue;
-                shortcuts.removeDuplicates();
-                const auto playlists = Browser::playlists(store_);
-                for (const auto &id : std::as_const(shortcuts)) {
-                    const auto name = id.mid(QStringLiteral("playlist:").size());
-                    if (!id.startsWith("playlist:") || name.isEmpty() || !playlists.contains(name))
-                        continue;
-                    MediaItem playlist;
-                    playlist.kind = Kind::Playlist;
-                    playlist.id = id;
-                    playlist.title = name;
-                    playlist.extra["music"] = true;
-                    add(tr("Playlist · %1").arg(name), [this, playlist] { go(playlist.id, playlist); });
-                }
+                for (const auto &name : std::as_const(shortcuts))
+                    add(tr("Playlist · %1").arg(name), [this, name] { openMusicDestination("playlist:" + name); });
             }
         }
     }
-    discovery_->setChoices(labels);
+    discovery_->setChoices(labels, -1, playable);
     discovery_->chosen = [actions = std::move(actions)](int index) { actions.at(index)(); };
 }
 
@@ -658,10 +1279,28 @@ void MainWindow::showPlayingVideo() {
         return;
     const auto &item = app_.state().item;
     current_.item = item;
+    if (header_->isMusic() != current_.isMusic()) {
+        header_->setMusic(current_.isMusic());
+        updateDiscovery();
+    }
     const auto &source = app_.source();
-    if (!watchRetired_ && item.kind == Kind::Video && !item.id.isEmpty() && !source.url.isEmpty()
-        && !source.url.isLocalFile() && !item.url.isLocalFile() && source.item.key() == item.key())
+    const bool resolving = source.url.isEmpty() && app_.state().status == PlaybackStatus::Loading;
+    const bool remote = !source.url.isEmpty() && !source.url.isLocalFile() && source.item.key() == item.key()
+        && source.item.instanceId == item.instanceId;
+    const auto &state = app_.state();
+    const bool video = !watchRetired_ && !state.casting && state.status != PlaybackStatus::Stopped
+        && state.status != PlaybackStatus::Error && item.kind == Kind::Video && !item.id.isEmpty()
+        && !item.url.isLocalFile() && (resolving || remote);
+    if (video) {
+        setWatchNavigation(true);
+        if (!watch_->active())
+            setTheater(preferTheater_);
         watch_->open(item);
+    } else {
+        watch_->clear();
+        setTheater(false);
+        setWatchNavigation(false);
+    }
 }
 
 void MainWindow::syncTransport() {
@@ -673,19 +1312,38 @@ void MainWindow::syncTransport() {
         views_.transport->setVisible(visible);
 }
 
+void MainWindow::setTheater(bool enabled) {
+    if (enabled == theater_)
+        return;
+    theater_ = enabled;
+    watch_->setTheater(enabled);
+    if (!enabled && !watch_->active())
+        setWatchNavigation(false);
+    syncLayout();
+    emit app_.windowRequested(enabled ? "theater-on" : "theater-off");
+}
+
 void MainWindow::syncLayout() {
     constexpr int contentWidth = 576;
     constexpr int queueWidth = 320;
-    if (width() >= expandedSidebarThreshold)
-        narrowExpanded_ = false;
-    sidebar_->setCompact(width() < expandedSidebarThreshold ? !narrowExpanded_ : compact_);
+    const bool hidden = watchSidebarHidden_.value_or(sidebarHidden_);
+    if (sidebar_->isHidden() != hidden) {
+        if (hidden)
+            header_->setSidebarHidden(true);
+        sidebar_->setHidden(hidden);
+        if (!hidden)
+            header_->setSidebarHidden(false);
+        centralWidget()->layout()->activate();
+    }
     header_->setBackEnabled(queueOpen_ || !history_.isEmpty());
     if (!views_.queue) {
         syncTransport();
         return;
     }
-    const int available = width() - sidebar_->width();
+    const int available = width() - (hidden ? 0 : sidebar_->width());
     const bool replacePage = queueOpen_ && available < contentWidth + queueWidth;
+    if (auto *focus = QApplication::focusWidget(); replacePage && focus && watch_->isAncestorOf(focus))
+        focus->clearFocus();
     watch_->setVisible(!replacePage);
     views_.queue->setMaximumWidth(replacePage ? QWIDGETSIZE_MAX : queueWidth);
     views_.queue->setVisible(queueOpen_);
@@ -706,8 +1364,17 @@ void MainWindow::toggleQueue() {
         views_.queue->setFocus(Qt::ShortcutFocusReason);
 }
 
-void MainWindow::retireSearch(bool discardDrafts) {
-    if (discardDrafts) {
+void MainWindow::retireSearch(SearchReset reason) {
+    for (auto *locations : {&history_, &forward_})
+        for (auto &location : *locations)
+            location.channelState.remove("search");
+    if (current_.route == "channel") {
+        auto location = currentLocation();
+        const auto search = location.channelState.take("search").toString();
+        if (reason != SearchReset::Scope || !search.isEmpty())
+            showLocation(location);
+    }
+    if (reason == SearchReset::LeavePrivate) {
         header_->setQuery({});
         const auto search = [](const Location &location) { return location.isSearch(); };
         history_.removeIf(search);
@@ -730,8 +1397,10 @@ void MainWindow::retireSearch(bool discardDrafts) {
 
 void MainWindow::search(const QString &text, bool music) {
     if (text.trimmed().isEmpty()) {
-        header_->setQuery({});
-        header_->setMusic(music);
+        if (current_.isMusic() != music)
+            go(music ? "music-search" : "search");
+        else
+            header_->setQuery({});
         header_->focusSearch();
         return;
     }
@@ -748,6 +1417,13 @@ void MainWindow::search(const QString &text, bool music) {
 }
 
 void MainWindow::navigate(Page page, const MediaItem &item) {
+    if (page == Page::Player && !item.id.isEmpty())
+        preferTheater_ = true;
+    if (page == Page::Player && item.id.isEmpty() && watch_->active()) {
+        if (queueOpen_)
+            toggleQueue();
+        return;
+    }
     if (page == Page::Subscriptions && item.extra.value("openFeed").toBool()) {
         go("feed");
     } else if (page == Page::Search) {
@@ -757,14 +1433,17 @@ void MainWindow::navigate(Page page, const MediaItem &item) {
         if (item.kind == Kind::Video && !item.id.isEmpty() && item.key() == playing.key()
             && item.instanceId == playing.instanceId && !app_.source().url.isEmpty()
             && !app_.source().url.isLocalFile()) {
+            if (queueOpen_ && watch_->active()) {
+                toggleQueue();
+                return;
+            }
             if (!watch_->active())
                 go("player", playing);
+            setTheater(false);
             return;
         }
-        const auto localPrefix = QStringLiteral("playlist:");
-        if (item.id.startsWith(localPrefix)) {
-            if (item.kind == Kind::Playlist && item.extra.value("profileId").toString() == store_.profileId()
-                && Browser::playlists(store_).contains(item.id.sliced(localPrefix.size())))
+        if (item.id.startsWith("playlist:")) {
+            if (item.extra.value("profileId").toString() == store_.profileId() && hasLocalPlaylist(store_, item))
                 go(item.id, item);
             else
                 notify(tr("This playlist is unavailable in the current profile."));
@@ -782,7 +1461,18 @@ void MainWindow::navigate(Page page, const MediaItem &item) {
     }
 }
 
+Location MainWindow::currentLocation() const {
+    auto location = current_;
+    if (location.route == "channel")
+        location.channelState = details_->channelState();
+    return location;
+}
+
 void MainWindow::showLocation(const Location &location, bool allowResume) {
+    if (location.route != "player") {
+        setTheater(false);
+        setWatchNavigation(false);
+    }
     watch_->clear();
     if (stack_->currentWidget() == details_)
         details_->clear();
@@ -791,6 +1481,8 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
     else
         browser_->cancel();
     current_ = location;
+    if (musicSectionUnavailable())
+        current_.item = {};
     if (current_.route == "player")
         current_.item = app_.state().item;
     updateDiscovery();
@@ -799,7 +1491,9 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
     header_->setMusic(current_.isMusic());
     header_->setQuery(current_.isSearch() ? item.title : QString());
     sidebar_->setCurrent(route.startsWith("playlist:") ? QStringLiteral("playlists")
-                         : route == "local-feed" ? QStringLiteral("subscriptions") : route);
+                         : route == "local-feed" || ((route == "podcasts" || route == "subscriptions")
+                                                     && item.extra.value("fromSubscriptions").toBool())
+                             ? QStringLiteral("feed") : route);
     if (route == "settings") {
         if (!settings_) {
             settings_ = new Settings(app_);
@@ -812,18 +1506,24 @@ void MainWindow::showLocation(const Location &location, bool allowResume) {
         }
         stack_->setCurrentWidget(settings_);
     } else if (auto *page = pages_.value(route)) {
+        if (route == "podcasts" && page->metaObject()->indexOfMethod("setSubscriptionsView(bool)") >= 0)
+            QMetaObject::invokeMethod(page, "setSubscriptionsView", Q_ARG(bool, item.extra.value("fromSubscriptions").toBool()));
         stack_->setCurrentWidget(page);
         if (route == "player")
             showPlayingVideo();
     } else if (current_.isDetail()) {
         stack_->setCurrentWidget(details_);
         if (route == "channel")
-            details_->showChannel(item);
+            details_->showChannel(item, current_.channelState);
         else
             details_->showVideo(item);
     } else {
         stack_->setCurrentWidget(catalog_);
-        if (current_.searchDraft)
+        if (current_.isSearch() && item.title.isEmpty()) {
+            browser_->clear();
+            catalog_->setMessage(header_->isMusic() ? tr("Search music") : tr("Search videos"),
+                                 tr("Enter a search above."));
+        } else if (current_.searchDraft)
             browser_->showSearchDraft();
         else if (!allowResume || !browser_->canResume(route, item))
             browser_->open(route, item);
@@ -839,11 +1539,15 @@ void MainWindow::go(const QString &route, const MediaItem &item) {
         return;
     }
     Location next{route, item};
+    if (current_.isMusic() && (route == "downloads" || route == "favorites" || route == "history"
+                              || route == "playlists" || route == "settings" || route == "podcasts")
+        && !item.extra.value("fromSubscriptions").toBool())
+        next.item.extra["music"] = true;
     if (!current_.route.isEmpty() && current_ != next && !(current_.route == "player" && route == "player")) {
         constexpr int historyLimit = 64;
         if (history_.size() == historyLimit)
             history_.removeFirst();
-        history_.append(current_);
+        history_.append(currentLocation());
         forward_.clear();
     }
     showLocation(next);
@@ -853,14 +1557,14 @@ void MainWindow::back() {
     if (queueOpen_) {
         toggleQueue();
     } else if (!history_.isEmpty()) {
-        forward_.append(current_);
+        forward_.append(currentLocation());
         showLocation(history_.takeLast(), true);
     }
 }
 
 void MainWindow::forward() {
     if (!forward_.isEmpty()) {
-        history_.append(current_);
+        history_.append(currentLocation());
         showLocation(forward_.takeLast(), true);
     }
 }
@@ -870,7 +1574,7 @@ void MainWindow::refresh() {
         updateDiscovery();
         browser_->reload();
     } else if (current_.isDetail())
-        showLocation(current_);
+        showLocation(currentLocation());
     else if (current_.route == "library" && views_.localMusic)
         QMetaObject::invokeMethod(views_.localMusic, "refreshLibrary");
 }
@@ -878,7 +1582,7 @@ void MainWindow::refresh() {
 void MainWindow::refreshRoute(const QString &route) {
     if (current_.route == route)
         refresh();
-    else if (stack_->currentWidget() != catalog_ && browser_->canResume(route, {}))
+    else if (stack_->currentWidget() != catalog_ && browser_->canResumeRoute(route))
         browser_->clear();
 }
 
@@ -912,6 +1616,15 @@ void MainWindow::windowAction(const QString &action) {
         back();
     } else if (action == "queue") {
         toggleQueue();
+    } else if (action == "theater") {
+        const auto &state = app_.state();
+        if (current_.route == "player" && !state.casting && !state.item.isAudio()
+            && state.status != PlaybackStatus::Stopped && state.status != PlaybackStatus::Error) {
+            queueOpen_ = false;
+            setWatchNavigation(true);
+            preferTheater_ = !theater_;
+            setTheater(preferTheater_);
+        }
     } else if (action == "fullscreen") {
         if (isFullScreen()) {
             if (wasMaximized_)
@@ -947,9 +1660,7 @@ void MainWindow::setupShortcuts() {
     bind(Qt::CTRL | Qt::SHIFT | Qt::Key_P, [this] { emit app_.windowRequested("pip"); });
     for (int i = 0; i < 9; ++i) {
         bind(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i), [this, i] {
-            const auto route = sidebar_->visibleRoutes().value(i);
-            if (!route.isEmpty())
-                go(route);
+            sidebar_->activateShortcut(i);
         });
     }
 }
@@ -974,8 +1685,10 @@ void MainWindow::showShortcuts() {
     add(tr("Settings"), "Ctrl+,");
     add(tr("Queue"), "Ctrl+J");
     add(tr("Play or pause"), tr("Space"));
-    add(tr("Seek 10 seconds"), "← / →");
+    add(tr("Seek backward / forward"), "← / →   J / L");
     add(tr("Volume"), "↓ / ↑");
+    add(tr("Theater mode"), "T");
+    add(tr("Fullscreen video"), "F");
     add(tr("Fullscreen"), "F11");
     add(tr("Picture in picture"), "Ctrl+Shift+P");
     add(tr("Context menu"), "Shift+F10");
@@ -1003,7 +1716,10 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
             windowAction("fullscreen");
         else if (auto *line = qobject_cast<QLineEdit *>(focusWidget()))
             line->clearFocus();
-        else
+        else if (theater_ && !queueOpen_) {
+            preferTheater_ = false;
+            setTheater(false);
+        } else
             back();
         return;
     }
@@ -1011,19 +1727,22 @@ void MainWindow::keyPressEvent(QKeyEvent *event) {
     if ((state.status == PlaybackStatus::Stopped && app_.queue().isEmpty())
         || (focusWidget() && focusWidget()->testAttribute(Qt::WA_InputMethodEnabled)))
         return QMainWindow::keyPressEvent(event);
-    constexpr qint64 seekStepMs = 10000;
     constexpr double volumeStep = 0.05;
     switch (event->key()) {
+    case Qt::Key_T:
+    case Qt::Key_F:
+        if (!event->isAutoRepeat() && current_.route == "player" && !state.item.isAudio() && !state.casting)
+            emit app_.windowRequested(event->key() == Qt::Key_T ? "theater" : "fullscreen-video");
+        break;
     case Qt::Key_Space:
         if (!event->isAutoRepeat())
             app_.toggle();
         break;
     case Qt::Key_Left:
     case Qt::Key_Right:
-        if (state.seekable) {
-            const auto position = state.positionMs + (event->key() == Qt::Key_Left ? -seekStepMs : seekStepMs);
-            emit app_.seekRequested(qBound<qint64>(0, position, state.durationMs));
-        }
+    case Qt::Key_J:
+    case Qt::Key_L:
+        seekStep(app_, event->key() == Qt::Key_Right || event->key() == Qt::Key_L);
         break;
     case Qt::Key_Up:
     case Qt::Key_Down:

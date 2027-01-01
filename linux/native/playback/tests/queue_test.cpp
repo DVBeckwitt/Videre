@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QInputDialog>
+#include <QLineEdit>
 #include <QListView>
 #include <QMenu>
 #include <QMessageBox>
@@ -14,6 +15,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QVBoxLayout>
 
 namespace {
 
@@ -34,6 +36,40 @@ videre::Items tracks() {
 class QueueTest : public QObject {
     Q_OBJECT
 private slots:
+    void shortcutFocusFollowsQueueContents() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        QWidget window;
+        QVBoxLayout layout(&window);
+        QLineEdit search;
+        layout.addWidget(&search);
+        auto *queue = videre::createQueue(app);
+        layout.addWidget(queue);
+        auto *list = queue->findChild<QListView *>("queueList");
+        auto *close = queue->findChild<QAbstractButton *>("queueClose");
+        QVERIFY(list && close);
+        window.show();
+        auto openFromSearch = [&] {
+            queue->hide();
+            search.setFocus(Qt::ShortcutFocusReason);
+            queue->show();
+            queue->setFocus(Qt::ShortcutFocusReason);
+        };
+        openFromSearch();
+        QVERIFY(!list->isVisible() && close->isVisible());
+        QCOMPARE(window.focusWidget(), close);
+        app.playQueue(tracks(), 1);
+        openFromSearch();
+        QVERIFY(list->isVisible());
+        QCOMPARE(window.focusWidget(), list);
+        app.clearQueue();
+        openFromSearch();
+        QVERIFY(!list->isVisible());
+        QCOMPARE(window.focusWidget(), close);
+    }
+
     void navigationAndRemoval() {
         QTemporaryDir root;
         QVERIFY(root.isValid());
@@ -316,6 +352,54 @@ private slots:
         QCOMPARE(requested.count(), 1);
         QCOMPARE(requested.takeFirst().first().toString(), "shared-queue");
         QCOMPARE(app.queue().size(), 3);
+    }
+
+    void replacementQueueFollowsPlaybackWhenSelectedTrackChanges() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        const auto songs = tracks();
+        app.playQueue(songs);
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        list->setCurrentIndex(list->model()->index(2, 0));
+        app.enqueue(songs.first());
+        QCOMPARE(list->currentIndex().row(), 2);
+        app.playQueue({songs.at(1), songs.at(0), songs.at(2)});
+        QCOMPARE(list->currentIndex().row(), 2);
+        app.playQueue({songs.at(0), songs.at(2), songs.at(1)});
+        QCOMPARE(list->currentIndex().row(), 0);
+        QVERIFY(list->selectionModel()->isSelected(list->currentIndex()));
+        QTest::keyClick(list, Qt::Key_Return);
+        QCOMPARE(app.currentIndex(), 0);
+        list->setCurrentIndex(list->model()->index(2, 0));
+        app.playQueue({songs.at(1), songs.at(2)});
+        QCOMPARE(list->currentIndex().row(), 0);
+    }
+
+    void renamingDuplicateWhileLoadingKeepsSelection() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        videre::Store store(root.path());
+        videre::App app(store);
+        app.setLocalValidator([](const videre::MediaItem &) { return true; });
+        auto song = tracks().first();
+        song.kind = videre::Kind::LocalAudio;
+        song.url = QUrl::fromLocalFile(root.filePath("old.flac"));
+        song.extra["libraryPath"] = true;
+        app.playQueue({song, song});
+        std::unique_ptr<QWidget> queue(videre::createQueue(app));
+        auto *list = queue->findChild<QListView *>("queueList");
+        QVERIFY(list);
+        list->setCurrentIndex(list->model()->index(1, 0));
+        auto renamed = song;
+        renamed.id = "renamed";
+        renamed.url = QUrl::fromLocalFile(root.filePath("new.flac"));
+        app.replaceLocalFile(song.url, renamed);
+        QCOMPARE(app.queue().at(1).url, renamed.url);
+        QCOMPARE(list->currentIndex().row(), 1);
     }
 
     void resolvedMetadataKeepsSelection() {

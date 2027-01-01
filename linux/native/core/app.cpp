@@ -46,6 +46,11 @@ bool musicTrack(const MediaItem &item) {
     return item.kind == Kind::Song || item.kind == Kind::LocalAudio;
 }
 
+bool publicRelatedVideo(const MediaItem &item, const QString &instance) {
+    return item.kind == Kind::Video && !item.id.isEmpty() && item.instanceId == instance &&
+           item.isPublic && item.url.isEmpty() && !restrictedPlaybackOrigin(item);
+}
+
 void preservePlaylist(const MediaItem &requested, MediaItem &resolved) {
     if (!requested.extra.contains("playlistId") || requested.key() != resolved.key() || resolved.live ||
         resolved.kind == Kind::Episode || restrictedPlaybackOrigin(requested) || restrictedPlaybackOrigin(resolved) ||
@@ -72,6 +77,7 @@ public:
     bool closing = false;
     bool retiring = false;
     bool started = false;
+    bool checkpointing = false;
     bool queueDirty = false;
     bool savingQueue = false;
     bool retainQueue = true;
@@ -86,6 +92,7 @@ public:
     qint64 listenedMs = 0;
     quint64 serial = 0;
     quint64 resolving = 0;
+    quint64 playbackRevision = 0;
     qint64 start = 0;
     QSet<quint64> pending;
     QList<int> remaining;
@@ -177,49 +184,63 @@ public:
         }
     }
 
-    void altered(qsizetype firstChanged = 0, qsizetype end = -1) {
+    void markQueueEdited(qsizetype firstChanged, qsizetype end = -1) {
         dirtyQueue(firstChanged, end);
         previous.clear();
         remaining.clear();
+    }
+
+    void altered(qsizetype firstChanged = 0, qsizetype end = -1) {
+        markQueueEdited(firstChanged, end);
         emit app.queueChanged();
     }
 
     void checkpoint(bool completed = false, bool final = false) {
-        if (!started || transient(state.item) || privatePlayback || !historyEnabled)
+        if (!started || checkpointing || transient(state.item) || privatePlayback || !historyEnabled)
             return;
-        if (!state.item.live && (completed || state.positionMs > 0)) {
+        QScopedValueRollback saving(checkpointing, true);
+        const auto revision = playbackRevision;
+        const bool recordPosition = !state.item.live && (completed || state.positionMs > 0);
+        if (recordPosition)
             store.setProgress(state.item, completed ? 0 : state.positionMs);
-            if (!profile::editedTimeline(state.item.extra))
-                emit PlaybackSources::forApp(app).progressRecorded(
-                    state.item, state.positionMs, state.durationMs, completed);
-        }
+        progressTimer.start();
         if ((completed || final || state.status != PlaybackStatus::Playing ||
              historyTimer.hasExpired(historyIntervalMs)) &&
             history.key() == state.item.key() && store.contains("history", state.item)) {
             history.durationMs = state.durationMs;
             history.extra["positionMs"] = completed ? state.durationMs : state.positionMs;
             history.extra["playedMs"] = listenedMs + (listenTimer.isValid() ? listenTimer.elapsed() : 0);
-            store.save("history", history);
-            if (musicTrack(history))
-                emit app.musicListeningRecorded(history);
             historyTimer.start();
+            store.save("history", history);
+            if (revision == playbackRevision && musicTrack(history))
+                emit app.musicListeningRecorded(history);
         }
-        progressTimer.start();
+        if (revision == playbackRevision && recordPosition && !profile::editedTimeline(state.item.extra))
+            emit PlaybackSources::forApp(app).progressRecorded(
+                state.item, state.positionMs, state.durationMs, completed);
     }
 
-    void retire(bool completed = false) {
+    bool retire(bool completed = false) {
+        const auto revision = ++playbackRevision;
         retiring = true;
         checkpoint(completed, true);
+        if (revision != playbackRevision)
+            return false;
         started = false;
         history = {};
         listenTimer.invalidate();
         listenedMs = 0;
         pendingResume = false;
-        if (resolving != 0)
+        if (resolving != 0) {
             app.cancel(resolving);
-        resolving = 0;
-        if (!source.url.isEmpty() || state.status != PlaybackStatus::Stopped)
+            if (revision != playbackRevision)
+                return false;
+        }
+        if (!source.url.isEmpty() || state.status != PlaybackStatus::Stopped) {
             emit app.stopRequested();
+            if (revision != playbackRevision)
+                return false;
+        }
         source = {};
         state.status = PlaybackStatus::Stopped;
         state.item = {};
@@ -227,12 +248,15 @@ public:
         state.hasVideo = state.seekable = state.casting = false;
         state.error.clear();
         retiring = false;
+        return true;
     }
 
     void load(int target, qint64 ms = -1) {
         if (target < 0 || target >= queue.size() || closing)
             return;
-        retire();
+        if (!retire() || target >= queue.size())
+            return;
+        const auto revision = playbackRevision;
         index = target;
         const auto item = queue.at(index);
         privatePlayback = !historyEnabled || privateQueue;
@@ -241,6 +265,8 @@ public:
             !item.live && !transient(item)) {
             const auto &resume = PlaybackSources::forApp(app).syncedPosition;
             const auto remote = resume && !profile::editedTimeline(item.extra) ? resume(item) : std::nullopt;
+            if (revision != playbackRevision)
+                return;
             start = remote ? *remote : store.progress(item);
             pendingResume = !remote && item.durationMs <= 0;
         }
@@ -254,11 +280,15 @@ public:
             const auto offset = index <= persistedPrefix ? 0 :
                 std::count_if(queue.cbegin() + persistedPrefix, queue.cbegin() + index, transient);
             store.setSetting("queueIndex", index - int(offset));
+            if (revision != playbackRevision)
+                return;
         }
-        resolving = app.resolve(item, item.isAudio());
+        const auto requestId = app.resolve(item, item.isAudio());
+        resolving = requestId;
         emit app.queueChanged();
-        emit app.stateChanged(state);
-        if (!item.isAudio())
+        if (resolving == requestId)
+            emit app.stateChanged(state);
+        if (revision == playbackRevision && !item.isAudio())
             app.navigate(Page::Player, item);
     }
 
@@ -275,8 +305,11 @@ public:
         item.extra["failedInstance"] = source.instanceId;
         item.extra["failedInstances"] = previous;
         start = item.live ? 0 : qMax<qint64>(failed.positionMs, 0);
+        const auto revision = playbackRevision;
         retiring = true;
         emit app.stopRequested();
+        if (revision != playbackRevision)
+            return true;
         retiring = false;
         source = {};
         state = failed;
@@ -461,8 +494,10 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
         if (!source.error.isEmpty() || source.url.isEmpty()) {
             d->state.status = PlaybackStatus::Error;
             d->state.error = source.error.isEmpty() ? tr("No playable stream was found.") : source.error;
+            const auto revision = d->playbackRevision;
             emit stateChanged(d->state);
-            notice(d->state.error);
+            if (revision == d->playbackRevision)
+                notice(d->state.error);
             return;
         }
         d->source = source;
@@ -475,15 +510,21 @@ App::App(Store &store, QObject *parent) : QObject(parent), d(std::make_unique<Im
         if (d->pendingResume && !d->privatePlayback && !d->state.item.live &&
             d->state.item.durationMs > 0) {
             const auto &resume = PlaybackSources::forApp(*this).syncedPosition;
-            if (resume && !profile::editedTimeline(d->state.item.extra))
-                if (const auto position = resume(d->state.item))
+            if (resume && !profile::editedTimeline(d->state.item.extra)) {
+                const auto revision = d->playbackRevision;
+                const auto position = resume(d->state.item);
+                if (revision != d->playbackRevision)
+                    return;
+                if (position)
                     d->start = *position;
+            }
             if (d->start >= d->state.item.durationMs)
                 d->start = 0;
             d->state.positionMs = d->start;
         }
         d->pendingResume = false;
-        if (d->index >= 0 && d->index < d->queue.size()) {
+        if (d->index >= 0 && d->index < d->queue.size() &&
+            d->queue.at(d->index).toJson() != d->source.item.toJson()) {
             if (d->retainQueue && (!d->queueDirty || d->index < d->persistedPrefix ||
                                    (d->changedEnd >= 0 && d->index >= d->changedEnd)) &&
                 storedPlaybackItem(d->queue.at(d->index)).toJson() != storedPlaybackItem(d->source.item).toJson())
@@ -675,11 +716,7 @@ void App::play(const MediaItem &item, qint64 startMs) {
         navigate(Page::Details, item);
         return;
     }
-    d->queue = {item};
-    d->resetQueuePrivacy();
-    d->index = 0;
-    d->altered();
-    d->load(0, startMs);
+    resumeQueue({item}, 0, startMs);
 }
 
 void App::playQueue(const Items &items, int index) {
@@ -704,7 +741,7 @@ void App::resumeQueue(const Items &items, int index, qint64 startMs) {
         d->queue = items;
     d->resetQueuePrivacy();
     d->index = index;
-    d->altered();
+    d->markQueueEdited(0);
     d->load(index, startMs);
 }
 
@@ -751,10 +788,12 @@ void App::removeAt(int index) {
     if (index < d->index || d->index == d->queue.size())
         --d->index;
     if (current && active) {
-        d->dirtyQueue(index);
-        d->load(d->index);
-    } else if (current) {
-        d->retire();
+        d->markQueueEdited(index);
+        return d->load(d->index);
+    }
+    if (current) {
+        if (!d->retire())
+            return;
         d->state.item = d->queue.at(d->index);
         d->state.durationMs = d->state.item.durationMs;
         emit stateChanged(d->state);
@@ -796,7 +835,8 @@ void App::playIndex(int index) {
 }
 
 void App::clearQueue() {
-    d->retire();
+    if (!d->retire())
+        return;
     d->queue.clear();
     d->resetQueuePrivacy();
     d->index = -1;
@@ -805,7 +845,8 @@ void App::clearQueue() {
 }
 
 void App::stop() {
-    d->retire();
+    if (!d->retire())
+        return;
     if (d->index >= 0 && d->index < d->queue.size()) {
         d->state.item = d->queue.at(d->index);
         d->state.durationMs = d->state.item.durationMs;
@@ -886,6 +927,7 @@ void App::updateState(const PlayerState &current) {
         return;
     if (d->resolving && current.status == PlaybackStatus::Stopped)
         return;
+    const auto revision = d->playbackRevision;
     const auto old = d->state.status;
     if (old == PlaybackStatus::Playing && current.status != PlaybackStatus::Playing &&
         d->listenTimer.isValid()) {
@@ -910,15 +952,22 @@ void App::updateState(const PlayerState &current) {
             d->history.extra["positionMs"] = current.positionMs;
             d->history.extra["playedMs"] = 0;
             store().save("history", d->history);
-            if (musicTrack(current.item))
+            if (revision == d->playbackRevision && musicTrack(current.item))
                 emit musicListeningRecorded(d->history);
         }
     }
+    if (revision != d->playbackRevision)
+        return;
     if (d->started && ((old != current.status && current.status != PlaybackStatus::Playing) ||
                        d->progressTimer.hasExpired(progressIntervalMs)))
         d->checkpoint();
+    if (revision != d->playbackRevision)
+        return;
+    if (current.status == PlaybackStatus::Error)
+        d->started = false;
     emit stateChanged(d->state);
-    if (old != current.status && current.status == PlaybackStatus::Error && !current.error.isEmpty())
+    if (revision == d->playbackRevision && old != current.status &&
+        current.status == PlaybackStatus::Error && !current.error.isEmpty())
         notice(current.error);
 }
 
@@ -929,7 +978,10 @@ void App::finished() {
 void App::finished(bool advance) {
     if (d->retiring || d->closing || d->resolving || !d->started)
         return;
+    const auto revision = d->playbackRevision;
     d->checkpoint(true);
+    if (revision != d->playbackRevision)
+        return;
     d->started = false;
     d->listenTimer.invalidate();
     d->listenedMs = 0;
@@ -983,6 +1035,41 @@ RecommendationOptions profileOptions(const Store &store, bool music) {
     for (const auto &item : store.items("blockedChannels"))
         options.blockedCreators.insert(item.id);
     return options;
+}
+
+bool App::canSupplyRelated() const {
+    const auto &active = d->source;
+    const auto status = d->state.status;
+    return d->started && !d->closing && !d->retiring && !d->resolving && !d->privatePlayback &&
+           !d->privateQueue && (status == PlaybackStatus::Playing || status == PlaybackStatus::Paused) &&
+           active.lease && !active.url.isLocalFile() && !active.instanceId.isEmpty() &&
+           !active.extra.contains("recommendations") && d->state.item.id == active.item.id &&
+           publicRelatedVideo(active.item, active.instanceId) &&
+           publicRelatedVideo(d->state.item, active.instanceId) && !store().profileId().isEmpty() &&
+           !store().setting("incognito", false).toBool() &&
+           QJsonValue::fromVariant(store().setting("rememberHistory", true)).toBool() &&
+           QJsonValue::fromVariant(store().setting("recommendations", true)).toBool() &&
+           QJsonValue::fromVariant(store().setting("showRelated", true)).toBool();
+}
+
+void App::supplyRelated(const Source &source, const Items &items) {
+    auto &active = d->source;
+    if (items.isEmpty() || source.lease != active.lease || source.url != active.url ||
+        source.instanceId != active.instanceId || source.item.id != active.item.id ||
+        !publicRelatedVideo(source.item, active.instanceId) || !canSupplyRelated())
+        return;
+    QSet<QString> seen{active.item.id};
+    QJsonArray related;
+    for (const auto &item : items) {
+        if (!publicRelatedVideo(item, active.instanceId) || seen.contains(item.id))
+            continue;
+        seen.insert(item.id);
+        related.append(item.toJson());
+    }
+    if (related.isEmpty())
+        return;
+    active.extra.insert("recommendations", related);
+    emit relatedChanged();
 }
 
 Items App::recommend(const Items &candidates, int limit) const {

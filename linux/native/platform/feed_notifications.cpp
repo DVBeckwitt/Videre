@@ -29,6 +29,36 @@ void persistSnapshot(App &app, const QString &name, const QVariant &value) {
     }
 }
 
+struct UploadWindow {
+    QSet<QString> ids;
+    int added;
+};
+
+UploadWindow compareUploads(const Items &items, const QSet<QString> &previous) {
+    QSet<QString> current;
+    int unseen = 0;
+    int beforeLastKnown = -1;
+    for (const auto &item : items) {
+        if (item.kind != Kind::Video || item.id.isEmpty() || current.contains(item.id))
+            continue;
+        if (current.size() == maxFeedItems)
+            break;
+        current.insert(item.id);
+        if (previous.contains(item.id))
+            beforeLastKnown = unseen;
+        else
+            ++unseen;
+    }
+    // Pinned notices precede uploads. Ignore older rows appended after the last overlap.
+    return {std::move(current), beforeLastKnown < 0 ? unseen : beforeLastKnown};
+}
+
+QStringList sortedIds(const QSet<QString> &uploads) {
+    auto ids = uploads.values();
+    ids.sort();
+    return ids;
+}
+
 }
 
 FeedNotifications::FeedNotifications(App &app) : QObject(&app), app_(app), timer_(this) {
@@ -85,12 +115,9 @@ void FeedNotifications::saveSnapshot() {
     const auto account = binding(store, instance_);
     if (account.isEmpty())
         return;
-    auto ids = previous_->values();
-    ids.sort();
-    persistSnapshot(
-        app_, feedSnapshot,
-        QVariantMap{
-            {"instance", instance_}, {"endpoint", endpoint_}, {"binding", account}, {"uploads", ids}});
+    persistSnapshot(app_, feedSnapshot,
+                    QVariantMap{{"instance", instance_}, {"endpoint", endpoint_},
+                                {"binding", account}, {"uploads", sortedIds(*previous_)}});
 }
 
 void FeedNotifications::reset() {
@@ -141,20 +168,7 @@ void FeedNotifications::finished(quint64 id, const Result &result) {
     schedule();
     if (!result.error.isEmpty() || result.instanceId != instance_)
         return;
-    QSet<QString> current;
-    int unseen = 0;
-    int beforeLastKnown = -1;
-    for (const auto &item : result.items) {
-        if (item.kind != Kind::Video || item.id.isEmpty() || current.contains(item.id))
-            continue;
-        if (current.size() == maxFeedItems)
-            break;
-        current.insert(item.id);
-        if (previous_ && previous_->contains(item.id))
-            beforeLastKnown = unseen;
-        else
-            ++unseen;
-    }
+    auto [current, added] = compareUploads(result.items, previous_.value_or(QSet<QString>{}));
     if (current.isEmpty()) {
         if (!previous_ && result.items.isEmpty()) {
             previous_.emplace();
@@ -163,8 +177,6 @@ void FeedNotifications::finished(quint64 id, const Result &result) {
         return;
     }
 
-    // Pinned notices precede uploads. Ignore older rows appended after the last overlap.
-    const int added = beforeLastKnown < 0 ? unseen : beforeLastKnown;
     const bool notify = previous_.has_value() && added > 0;
     if (previous_ && current == *previous_)
         return;
@@ -301,23 +313,22 @@ void TargetNotifications::inspect(const MediaItem &target, const Result &result)
             added = count - previous.value("count").toLongLong();
         snapshot.insert("count", count);
     } else {
-        QString latest;
-        QSet<QString> seen;
-        const auto last = previous.value("latest").toString();
-        for (const auto &item : result.items) {
-            if (item.kind != Kind::Video || item.id.isEmpty())
-                continue;
-            if (latest.isEmpty())
-                latest = item.id;
-            if (item.id == last)
-                break;
-            seen.insert(item.id);
-        }
-        if (latest.isEmpty() && (!result.items.isEmpty() || !previous.isEmpty()))
+        const auto ids = previous.value("uploads").toStringList();
+        QSet<QString> known(ids.cbegin(), ids.cend());
+        const auto latest = previous.value("latest").toString();
+        if (!latest.isEmpty())
+            known.insert(latest);
+        const auto [current, count] = compareUploads(result.items, known);
+        if (current.isEmpty() && (!result.items.isEmpty() || !previous.isEmpty()))
             return;
-        if (previous.contains("latest"))
-            added = seen.size();
-        snapshot.insert("latest", latest);
+        if (previous.contains("uploads")) {
+            if (current == known)
+                return;
+            added = count;
+        } else if (previous.contains("latest") && (latest.isEmpty() || current.contains(latest))) {
+            added = count;
+        }
+        snapshot.insert("uploads", sortedIds(current));
     }
     if (snapshot == previous)
         return;

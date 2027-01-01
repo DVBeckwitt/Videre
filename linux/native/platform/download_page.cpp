@@ -305,7 +305,9 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
     });
     QObject::connect(exportFile, &QPushButton::clicked, page, [=, &app] {
         const QPersistentModelIndex index(selected());
-        const auto item = model->media(index.row());
+        const auto item = model->mediaForAction(index.row());
+        if (item.url.isEmpty())
+            return;
         auto name = item.title;
         name.replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"), "_");
         const QString original = QFileInfo(item.url.toLocalFile()).suffix().toLower();
@@ -353,10 +355,10 @@ QWidget *createDownloadsPage(App &app, QWidget *parent) {
             model->remove(index.row());
     });
     const auto playSelected = [=, &app](bool append) {
-        const auto item = model->media(selected().row());
+        const auto item = model->mediaForAction(selected().row());
         if (item.url.isEmpty())
-            app.notice(Downloads::tr("The saved file is unavailable."));
-        else if (append)
+            return;
+        if (append)
             app.enqueue(item);
         else
             app.play(item);

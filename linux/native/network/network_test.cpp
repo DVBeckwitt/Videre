@@ -1,6 +1,7 @@
 #include "core/modules.h"
 #include "network/network.h"
 #include "network/session_vault.h"
+#include "network/storyboard.h"
 #include "network/transport.h"
 #include <QUrlQuery>
 
@@ -47,8 +48,9 @@ QByteArray response(const QByteArray &body, const QByteArray &type = "applicatio
            "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
 }
 
-QByteArray metadata(bool listed = true, bool playable = true) {
+QByteArray metadata(bool listed = true, bool playable = true, QJsonValue related = QJsonValue::Undefined) {
     QJsonObject json{{"videoId", videoId}, {"title", "Fixture"}, {"isListed", listed}, {"lengthSeconds", 60}};
+    json.insert("recommendedVideos", related);
     if (playable) {
         json["formatStreams"] = QJsonArray{QJsonObject{{"type", "video/mp4"},
                                                        {"url", "/videoplayback?itag=18"},
@@ -56,6 +58,41 @@ QByteArray metadata(bool listed = true, bool playable = true) {
                                                        {"resolution", "360p"}}};
     }
     return response(QJsonDocument(json).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject
+storyboardLevel(const QString &url = "https://i1.ytimg.com/sb/QAfixture01/L2/M%24M.jpg?sigh=fixture%2F1") {
+    return {{"templateUrl", url}, {"width", 160},         {"height", 90},          {"count", 6},
+            {"interval", 10000},  {"storyboardWidth", 2}, {"storyboardHeight", 2}, {"storyboardCount", 2}};
+}
+
+QByteArray storyboardVideo(const QJsonArray &levels, const QJsonObject &markers = {}) {
+    QJsonObject video{{"videoId", videoId},
+                      {"title", "Fixture"},
+                      {"isListed", true},
+                      {"lengthSeconds", 60},
+                      {"storyboards", levels},
+                      {"formatStreams", QJsonArray{QJsonObject{{"type", "video/mp4"},
+                                                               {"url", "videoplayback?itag=18"},
+                                                               {"itag", "18"},
+                                                               {"resolution", "360p"}}}}};
+    for (auto it = markers.begin(); it != markers.end(); ++it)
+        video.insert(it.key(), it.value());
+    return response(QJsonDocument(video).toJson(QJsonDocument::Compact));
+}
+
+QByteArray storyboardPng(QSize size) {
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    image.setPixelColor(0, 0, Qt::green);
+    QBuffer png;
+    if (!png.open(QIODevice::WriteOnly) || !image.save(&png, "PNG"))
+        qFatal("Unable to create a synthetic storyboard.");
+    return response(png.data(), "image/png");
+}
+
+QByteArray relatedMetadata() {
+    return metadata(true, true, QJsonArray{QJsonObject{{"videoId", "QAfixture02"}, {"title", "Next"}}});
 }
 
 QByteArray discoveryListing(const QString &title, bool channel = false, bool listed = true) {
@@ -318,6 +355,44 @@ class NetworkTest final : public QObject {
         QVERIFY(f.resolved.wait());
         QVERIFY(f.resolved.last().at(1).value<Source>().error.isEmpty());
         QCOMPARE(f.first.requests.size(), 1);
+    }
+
+    void sharedJsonFollowsRequestLifetime() {
+        const Instance instance{"a", "Fixture", QUrl("https://test.invalid"), {}};
+        const auto url = instance.url.resolved(QUrl("/api/v1/popular"));
+        SponsorManager manager;
+        Transport transport;
+        QMap<quint64, QJsonDocument> pages;
+        const auto subscribe = [&](quint64 id) {
+            transport.get(id, manager, instance, url, {}, false, false, Transport::deadlineMs,
+                          [&](quint64 token, const Response &response) {
+                              QVERIFY(response.error.isEmpty());
+                              pages.insert(token, response.json());
+                          });
+        };
+        manager.body = R"([{"title":"First"}])";
+        subscribe(1);
+        subscribe(2);
+        subscribe(3);
+        transport.cancel(2);
+        QTRY_COMPARE(pages.size(), 2);
+        QCOMPARE(manager.requests.size(), 1);
+        QVERIFY(!pages.contains(2));
+        QCOMPARE(pages.value(1).array().first().toObject().value("title").toString(), "First");
+        QCOMPARE(pages.value(3), pages.value(1));
+
+        manager.body = "invalid";
+        subscribe(4);
+        subscribe(5);
+        QTRY_COMPARE(pages.size(), 4);
+        QVERIFY(pages.value(4).isNull());
+        QVERIFY(pages.value(5).isNull());
+
+        manager.body = R"([{"title":"Fresh"}])";
+        subscribe(6);
+        QTRY_COMPARE(pages.size(), 5);
+        QCOMPARE(manager.requests.size(), 3);
+        QCOMPARE(pages.value(6).array().first().toObject().value("title").toString(), "Fresh");
     }
 
     void qualitySettingsReachWatchAndMusic() {
@@ -1362,6 +1437,164 @@ class NetworkTest final : public QObject {
         QCOMPARE(f.last.requests.size(), 0);
     }
 
+    void missingRelatedRecoversOnceAfterPlaybackStarts() {
+        Fixture f;
+        QSignalSpy playback(&f.app, &App::playRequested);
+        QSignalSpy changed(&f.app, &App::relatedChanged);
+        f.primary.answer = relatedMetadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 1);
+        auto playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.app.updateState(playing);
+        QCOMPARE(f.app.source().extra.value("recommendations").toArray().size(), 1);
+        f.primary.answer = metadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 2);
+        QVERIFY(!f.app.source().extra.contains("recommendations"));
+        QCOMPARE(f.primary.requests.size(), 2);
+        const auto lease = f.app.source().lease;
+        f.primary.answer = metadata(
+            true, true, QJsonArray{QJsonObject{{"videoId", "QAfixture03"}, {"title", "Fresh"}},
+                                   QJsonObject{{"videoId", "QAfixture04"}, {"title", "Private"},
+                                               {"authenticated", true}}});
+        playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.app.updateState(playing);
+        f.app.updateState(playing);
+        QTRY_COMPARE(changed.size(), 1);
+        QCOMPARE(playback.size(), 2);
+        QCOMPARE(f.app.source().lease, lease);
+        const auto related = f.app.source().extra.value("recommendations").toArray();
+        QCOMPARE(related.size(), 1);
+        QCOMPARE(MediaItem::fromJson(related.first().toObject()).id, "QAfixture03");
+        QCOMPARE(f.primary.requests.size(), 3);
+        QVERIFY(f.primary.requests.last().startsWith("GET /api/v1/videos/QAfixture01?"));
+        QVERIFY(f.primary.requests.last().contains("fields="));
+        QVERIFY(f.primary.requests.last().contains("recommendedVideos"));
+        QCOMPARE(f.first.requests.size(), 0);
+        QCOMPARE(f.last.requests.size(), 0);
+    }
+
+    void noRelatedRequest_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const auto *scenario : {"unknown", "empty", "null", "disabled", "history", "incognito",
+                                     "personalization", "private", "music", "other instance", "private seed"})
+            QTest::newRow(scenario) << QString::fromLatin1(scenario);
+    }
+
+    void noRelatedRequest() {
+        QFETCH(QString, scenario);
+        Fixture f;
+        QSignalSpy playback(&f.app, &App::playRequested);
+        QSignalSpy changed(&f.app, &App::relatedChanged);
+        f.primary.answer = scenario == "unknown" ? metadata() : relatedMetadata();
+        if (scenario == "private seed")
+            f.primary.answer = metadata(true, true, QJsonArray{QJsonObject{
+                {"videoId", "QAfixture02"}, {"title", "Private"}, {"authenticated", true}}});
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 1);
+        if (scenario == "disabled")
+            f.store.setSetting("showRelated", false);
+        if (scenario == "history")
+            f.store.setSetting("rememberHistory", false);
+        if (scenario == "incognito")
+            f.store.setSetting("incognito", true);
+        if (scenario == "personalization")
+            f.store.setSetting("recommendations", false);
+        QJsonValue related = QJsonValue::Undefined;
+        if (scenario == "empty")
+            related = QJsonArray{};
+        if (scenario == "null")
+            related = QJsonValue::Null;
+        f.primary.answer = metadata(scenario != "private", true, related);
+        if (scenario == "other instance")
+            f.primary.answer = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        f.app.play(recording(scenario == "music"));
+        QTRY_COMPARE(playback.size(), 2);
+        auto playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.app.updateState(playing);
+        f.primary.answer = f.first.answer = discoveryListing("Ready");
+        auto query = discoveryQuery();
+        query.instanceId = f.app.source().instanceId;
+        QCOMPARE(f.browse(query).items.size(), 1);
+        QCOMPARE(f.primary.requests.size(), scenario == "other instance" ? 2 : 3);
+        QCOMPARE(f.first.requests.size(), scenario == "other instance" ? 2 : 0);
+        QCOMPARE(f.last.requests.size(), 0);
+        QCOMPARE(changed.size(), 0);
+    }
+
+    void cancelRelated_data() {
+        QTest::addColumn<QString>("action");
+        for (const auto *action : {"opt out", "unwatch", "stop", "profile"})
+            QTest::newRow(action) << QString::fromLatin1(action);
+    }
+
+    void cancelRelated() {
+        QFETCH(QString, action);
+        Fixture f;
+        QSignalSpy playback(&f.app, &App::playRequested);
+        QSignalSpy changed(&f.app, &App::relatedChanged);
+        f.primary.answer = relatedMetadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 1);
+        f.primary.answer = metadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 2);
+        auto playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.primary.stall = true;
+        f.primary.answer.clear();
+        f.app.updateState(playing);
+        QTRY_COMPARE(f.primary.requests.size(), 3);
+        if (action == "opt out") {
+            f.store.setSetting("showRelated", false);
+        } else if (action == "unwatch") {
+            auto state = recording();
+            state.extra["text"] = R"({"manualWatched":false})";
+            f.store.save("watchState", state);
+        } else if (action == "profile") {
+            QVERIFY(f.store.switchProfile(f.store.addProfile("Other")));
+        } else {
+            f.app.stop();
+        }
+        QTRY_COMPARE(f.primary.closed, 3);
+        QCOMPARE(changed.size(), 0);
+        QCOMPARE(f.first.requests.size(), 0);
+        QCOMPARE(f.last.requests.size(), 0);
+    }
+
+    void failedRelatedDoesNotFailOverOrKeepProbing() {
+        Fixture f;
+        QSignalSpy playback(&f.app, &App::playRequested);
+        QSignalSpy changed(&f.app, &App::relatedChanged);
+        f.primary.answer = relatedMetadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 1);
+        f.primary.answer = metadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 2);
+        f.primary.answer = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        auto playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.app.updateState(playing);
+        QTRY_COMPARE(f.primary.closed, 3);
+        f.app.updateState(playing);
+        f.primary.answer = metadata();
+        f.app.play(recording());
+        QTRY_COMPARE(playback.size(), 3);
+        playing = f.app.state();
+        playing.status = PlaybackStatus::Playing;
+        f.app.updateState(playing);
+        f.primary.answer = discoveryListing("Ready");
+        QCOMPARE(f.browse(discoveryQuery()).items.size(), 1);
+        QCOMPARE(f.primary.requests.size(), 5);
+        QCOMPARE(f.first.requests.size(), 0);
+        QCOMPARE(f.last.requests.size(), 0);
+        QCOMPARE(changed.size(), 0);
+    }
+
     void terminalTransportFailureIsNotAPlaybackCompletion() {
         Fixture f;
         f.store.setInstances({f.primary.instance("a")});
@@ -1435,6 +1668,84 @@ class NetworkTest final : public QObject {
         QCOMPARE(f.source().instanceId, "c");
         QCOMPARE(f.primary.requests.size(), 0);
         QCOMPARE(f.first.requests.size(), 0);
+        QCOMPARE(f.last.requests.size(), 1);
+    }
+
+    void browsingPrefersWorkingBackup_data() {
+        QTest::addColumn<int>("type");
+        QTest::addColumn<bool>("ranked");
+        QTest::addColumn<bool>("incognito");
+        QTest::newRow("Home") << int(QueryType::Popular) << true << false;
+        QTest::newRow("Trending") << int(QueryType::Trending) << true << false;
+        QTest::newRow("Music") << int(QueryType::MusicHome) << true << false;
+        QTest::newRow("public details") << int(QueryType::Video) << true << false;
+        QTest::newRow("fixed order") << int(QueryType::Popular) << false << false;
+        QTest::newRow("incognito") << int(QueryType::Popular) << true << true;
+    }
+
+    void browsingPrefersWorkingBackup() {
+        QFETCH(int, type);
+        QFETCH(bool, ranked);
+        QFETCH(bool, incognito);
+        Fixture f;
+        f.store.setSetting("network/rankWatch", ranked);
+        f.store.setSetting("network/rankMusic", ranked);
+        f.store.setSetting("incognito", incognito);
+        Query query;
+        query.type = QueryType(type);
+        const bool details = query.type == QueryType::Video;
+        if (details) {
+            query.id = videoId;
+            query.instanceId = "a";
+            query.options = {{"knownPublic", true}, {"knownPublicId", videoId}};
+        }
+        const auto working = details ? metadata() : discoveryListing("Available");
+        const QByteArray offline = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        f.primary.answer = f.first.answer = offline;
+        f.last.answer = working;
+        QCOMPARE(f.browse(query).instanceId, "c");
+        QCOMPARE(f.browse(query).instanceId, "c");
+        QCOMPARE(f.primary.requests.size(), 2);
+        const bool learned = ranked && !incognito;
+        QCOMPARE(f.first.requests.size(), learned ? 1 : 2);
+        QCOMPARE(f.last.requests.size(), 2);
+
+        f.first.answer = discoveryListing("First");
+        const auto other = query.type == QueryType::MusicHome ? QueryType::Popular : QueryType::MusicHome;
+        QCOMPARE(f.browse(discoveryQuery(other)).instanceId, "b");
+        QCOMPARE(f.last.requests.size(), 2);
+
+        f.first.answer = working;
+        f.last.answer = offline;
+        QCOMPARE(f.browse(query).instanceId, "b");
+        QCOMPARE(f.browse(query).instanceId, "b");
+        QCOMPARE(f.last.requests.size(), learned ? 3 : 2);
+        f.primary.answer = working;
+        QCOMPARE(f.browse(query).instanceId, "a");
+        QCOMPARE(f.primary.requests.size(), 6);
+    }
+
+    void leavingIncognitoDuringFailoverDoesNotRankBackups() {
+        Fixture f;
+        f.store.setSetting("network/rankWatch", true);
+        f.store.setSetting("incognito", true);
+        f.primary.answer = "HTTP/1.1 503 Offline\r\nContent-Length: 0\r\n\r\n";
+        f.first.stall = true;
+        f.first.answer.clear();
+        f.last.answer = discoveryListing("Available");
+        const auto query = discoveryQuery();
+        f.app.query(query);
+        QTRY_COMPARE(f.first.requests.size(), 1);
+        auto *socket = f.first.findChild<QTcpSocket *>();
+        QVERIFY(socket);
+        f.store.setSetting("incognito", false);
+        socket->write(f.primary.answer);
+        socket->disconnectFromHost();
+        QVERIFY(f.queries.wait());
+        QCOMPARE(f.queries.last().at(1).value<Result>().instanceId, "c");
+        f.first.stall = false;
+        f.first.answer = discoveryListing("Restored");
+        QCOMPARE(f.browse(query).instanceId, "b");
         QCOMPARE(f.last.requests.size(), 1);
     }
 
@@ -1599,6 +1910,232 @@ class NetworkTest final : public QObject {
         for (const auto &row : std::as_const(f.queries))
             QVERIFY(!row.at(1).value<Result>().error.isEmpty());
         QVERIFY(f.primary.requests.isEmpty());
+    }
+
+    void storyboardGeometry() {
+        const auto level = storyboardLevel();
+        const auto board = Storyboard::fromJson(level);
+        QCOMPARE(board.count, 6);
+        QCOMPARE(board.sheetSize(), QSize(320, 180));
+        QCOMPARE(board.indexAt(39999, 60000), 3);
+        QCOMPARE(board.indexAt(40000, 60000), 4);
+        QCOMPARE(board.indexAt(60000, 60000), 5);
+        QCOMPARE(board.indexAt(60000, 70000), -1);
+        QCOMPARE(board.sheet(3), 0);
+        QCOMPARE(board.sheet(4), 1);
+        QCOMPARE(board.sheet(6), -1);
+        QCOMPARE(board.tile(3), QRect(160, 90, 160, 90));
+        QCOMPARE(board.tile(4), QRect(0, 0, 160, 90));
+        QVERIFY(board.tile(-1).isEmpty());
+        auto overview = level;
+        overview.insert("interval", 0);
+        overview.insert("count", 4);
+        const auto uniform = Storyboard::fromJson(overview);
+        QCOMPARE(uniform.indexAt(0, 0), -1);
+        QCOMPARE(uniform.indexAt(250, 1001), 0);
+        QCOMPARE(uniform.indexAt(251, 1001), 1);
+        QCOMPARE(uniform.indexAt(1001, 1001), 3);
+        for (const auto *name : {"width", "height", "count", "interval", "storyboardWidth",
+                                 "storyboardHeight", "storyboardCount"}) {
+            auto bad = level;
+            bad.insert(name, -1);
+            QCOMPARE(Storyboard::fromJson(bad).indexAt(0, 1000), -1);
+            bad.insert(name, 1e20);
+            QCOMPARE(Storyboard::fromJson(bad).count, 0);
+        }
+        auto partial = level;
+        partial.insert("storyboardCount", 1);
+        QCOMPARE(Storyboard::fromJson(partial).indexAt(40000, 60000), -1);
+        partial.insert("width", 1025);
+        QCOMPARE(Storyboard::fromJson(partial).count, 0);
+        partial.insert("width", 160);
+        partial.insert("height", 1025);
+        QCOMPARE(Storyboard::fromJson(partial).count, 0);
+        partial.insert("width", 1024);
+        partial.insert("height", 1024);
+        QCOMPARE(Storyboard::fromJson(partial).sheetSize(), QSize(2048, 2048));
+        partial.insert("storyboardWidth", 3);
+        QCOMPARE(Storyboard::fromJson(partial).count, 0);
+    }
+
+    void storyboardOnlyOnDemandFromPlayingInstance() {
+        Fixture f;
+        auto backup = f.first.instance("b", 1);
+        backup.url.setPath("/site");
+        f.store.setInstances({f.primary.instance("a"), backup});
+        f.primary.answer = response("{");
+        auto large = storyboardLevel();
+        large.insert("width", 320);
+        auto small = storyboardLevel();
+        small.insert("width", 80);
+        f.first.answer = storyboardVideo({QJsonValue::Null, large, small, storyboardLevel()});
+        QSignalSpy playback(&f.app, &App::playRequested);
+        QSignalSpy ready(&f.app, &App::imageReady);
+        f.app.play(recording());
+        QTRY_COMPARE(f.resolved.size(), 1);
+        QVERIFY2(f.source().error.isEmpty(), qPrintable(f.source().error));
+        QTRY_COMPARE(playback.size(), 1);
+        const auto source = f.app.source();
+        QCOMPARE(source.instanceId, "b");
+        const auto geometry = source.extra.value("storyboard").toObject();
+        const auto board = Storyboard::fromJson(geometry);
+        QCOMPARE(board.width, 160);
+        QCOMPARE(geometry, board.toJson());
+        QVERIFY(!QJsonDocument(source.extra).toJson().contains("sigh"));
+        QVERIFY(!QJsonDocument(source.item.toJson()).toJson().contains("storyboard"));
+        QCOMPARE(f.primary.requests.size(), 1);
+        QCOMPARE(f.first.requests.size(), 1);
+        auto item = source.item;
+        item.thumbnail = Storyboard::sheetRequest(1);
+        f.first.answer = storyboardPng({320, 90});
+        const auto id = f.app.image(item, board.sheetSize());
+        QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(ready.first().first().toULongLong(), id);
+        const auto image = ready.first().at(1).value<QImage>();
+        QCOMPARE(image.size(), QSize(320, 90));
+        QCOMPARE(image.pixelColor(0, 0), QColor(Qt::green));
+        QCOMPARE(image.pixelColor(160, 0), QColor(Qt::blue));
+        QCOMPARE(f.first.requests.size(), 2);
+        const auto request = f.first.requests.last();
+        QVERIFY(request.startsWith("GET /site/sb/i1/QAfixture01/L2/M1.jpg?sigh=fixture%2F1 HTTP/"));
+        for (const auto *name : {"cookie", "authorization", "x-invidious-token", "referer"})
+            QVERIFY(!request.toLower().contains(QByteArray("\r\n") + name + ":"));
+
+        auto wrong = item;
+        wrong.instanceId = "a";
+        f.app.image(wrong, board.sheetSize());
+        wrong = item;
+        wrong.id = "QAfixture02";
+        f.app.image(wrong, board.sheetSize());
+        wrong = item;
+        wrong.isPublic = false;
+        f.app.image(wrong, board.sheetSize());
+        wrong = item;
+        wrong.thumbnail = Storyboard::sheetRequest(2);
+        f.app.image(wrong, board.sheetSize());
+        f.app.image(item, {1, 1});
+        QTRY_COMPARE(ready.size(), 6);
+        for (const auto &args : ready.mid(1))
+            QVERIFY(args.at(1).value<QImage>().isNull());
+        QCOMPARE(f.first.requests.size(), 2);
+        QCOMPARE(f.primary.requests.size(), 1);
+        QVERIFY(f.last.requests.isEmpty());
+    }
+
+    void storyboardRejectsInvalidSheet() {
+        Fixture f;
+        f.primary.answer = storyboardVideo({storyboardLevel()});
+        QSignalSpy playing(&f.app, &App::playRequested);
+        QSignalSpy ready(&f.app, &App::imageReady);
+        f.app.play(recording());
+        QTRY_COMPARE(playing.size(), 1);
+        auto item = f.app.source().item;
+        item.thumbnail = Storyboard::sheetRequest(1);
+        const QByteArray redirect = "HTTP/1.1 302 Found\r\nLocation: /api/v1/auth/feed\r\n"
+                                    "Content-Length: 0\r\nConnection: close\r\n\r\n";
+        int count = 0;
+        for (const auto &invalid : {storyboardPng({321, 90}), storyboardPng({320, 91}), redirect}) {
+            f.primary.answer = invalid;
+            const auto id = f.app.image(item, {320, 180});
+            ++count;
+            QTRY_COMPARE(ready.size(), count);
+            QCOMPARE(ready.last().first().toULongLong(), id);
+            QVERIFY(ready.last().at(1).value<QImage>().isNull());
+            QCOMPARE(f.primary.requests.size(), count + 1);
+        }
+        QVERIFY(f.first.requests.isEmpty());
+        QVERIFY(f.last.requests.isEmpty());
+    }
+
+    void storyboardPrivateOrMalformed_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const auto *name : {"unlisted", "authenticated", "live", "incognito", "hidden", "download",
+                                 "music", "foreign", "wrong-id", "escape", "credentials", "unsupported"})
+            QTest::newRow(name) << QString(name);
+    }
+
+    void storyboardPrivateOrMalformed() {
+        QFETCH(QString, scenario);
+        Fixture f;
+        auto item = recording(scenario == "music");
+        auto level = storyboardLevel();
+        QJsonObject flags;
+        if (scenario == "unlisted")
+            flags.insert("isListed", false);
+        if (scenario == "authenticated") {
+            item.instanceId = "a";
+            item.extra.insert("authenticated", true);
+        }
+        if (scenario == "live")
+            flags.insert("liveNow", true);
+        if (scenario == "incognito")
+            f.store.setSetting("incognito", true);
+        if (scenario == "hidden")
+            f.store.setSetting("showThumbnails", false);
+        if (scenario == "foreign")
+            level["templateUrl"] = "https://foreign.example/sb/i/QAfixture01/L2/M$M.jpg";
+        if (scenario == "wrong-id")
+            level["templateUrl"] = "/sb/i/QAfixture02/L2/M$M.jpg";
+        if (scenario == "escape")
+            level["templateUrl"] = "/sb/i/QAfixture01/%2e%2e/M$M.jpg";
+        if (scenario == "credentials")
+            level["templateUrl"] = "https://user@i.ytimg.com/sb/QAfixture01/L2/M$M.jpg";
+        if (scenario == "unsupported")
+            level["templateUrl"] = "/api/v1/auth/feed";
+        f.primary.answer = storyboardVideo({level}, flags);
+        f.app.resolve(item, item.isAudio(), scenario == "download");
+        QVERIFY(f.resolved.wait());
+        QVERIFY2(f.source().error.isEmpty(), qPrintable(f.source().error));
+        QVERIFY(!f.source().extra.contains("storyboard"));
+        QCOMPARE(f.primary.requests.size(), 1);
+        QVERIFY(f.first.requests.isEmpty());
+    }
+
+    void storyboardCancellation_data() {
+        QTest::addColumn<QString>("reason");
+        for (const auto *reason : {"cancel", "stop", "profile", "incognito", "hidden", "session"})
+            QTest::newRow(reason) << QString(reason);
+    }
+
+    void storyboardCancellation() {
+        QFETCH(QString, reason);
+        Fixture f;
+        f.primary.answer = storyboardVideo({storyboardLevel("/sb/i/QAfixture01/L1/M$M.jpg")});
+        QSignalSpy playing(&f.app, &App::playRequested);
+        QSignalSpy ready(&f.app, &App::imageReady);
+        f.app.play(recording());
+        QTRY_COMPARE(playing.size(), 1);
+        auto item = f.app.source().item;
+        item.thumbnail = Storyboard::sheetRequest(0);
+        const auto held = f.app.source().lease;
+        QVERIFY(held);
+        f.primary.answer.clear();
+        f.primary.stall = true;
+        const auto request = f.app.image(item, {320, 180});
+        QTRY_COMPARE(f.primary.requests.size(), 2);
+        QVERIFY(f.primary.requests.last().startsWith("GET /sb/i/QAfixture01/L1/M0.jpg "));
+        if (reason == "cancel")
+            f.app.cancel(request);
+        else if (reason == "stop")
+            f.app.stop();
+        else if (reason == "profile")
+            QVERIFY(f.store.switchProfile(f.store.addProfile("Other")));
+        else if (reason == "incognito")
+            f.store.setSetting("incognito", true);
+        else if (reason == "hidden")
+            f.store.setSetting("showThumbnails", false);
+        else
+            emit f.app.accountSessionChanged("a", true);
+        QTRY_COMPARE(f.primary.closed, 2);
+        if (reason == "cancel") {
+            QVERIFY(ready.isEmpty());
+            return;
+        }
+        const auto retry = f.app.image(item, {320, 180});
+        QTRY_VERIFY(!ready.isEmpty() && ready.last().first().toULongLong() == retry);
+        for (const auto &args : std::as_const(ready))
+            QVERIFY(args.at(1).value<QImage>().isNull());
+        QCOMPARE(f.primary.requests.size(), 2);
     }
 
     void artworkIsBoundedScopedAndCached() {

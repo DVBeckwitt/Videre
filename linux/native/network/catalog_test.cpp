@@ -147,6 +147,23 @@ class CatalogTest final : public QObject {
         QCOMPARE(result.items.last().id, other);
     }
 
+    void recommendedVideosKeepTypedCardMetadata() {
+        auto recording = video();
+        auto card = video(other);
+        card.insert("publishedText", "4 months ago");
+        card.insert("viewCountText", "1.3M views");
+        for (const auto &verified : QList<QJsonValue>{true, false, "true", 1}) {
+            card.insert("authorVerified", verified);
+            recording.insert("recommendedVideos", QJsonArray{card});
+            const auto result = parse(query(QueryType::Video, id), QJsonDocument(recording));
+            QCOMPARE(result.items.size(), 2);
+            const auto &extra = result.items.last().extra;
+            QCOMPARE(extra.value("publishedText"), card.value("publishedText"));
+            QCOMPARE(extra.value("viewCountText"), card.value("viewCountText"));
+            QCOMPARE(extra.value("authorVerified"), verified.isBool() ? verified : QJsonValue(QJsonValue::Undefined));
+        }
+    }
+
     void canonicalUploaderIdentities() {
         const auto channelId = "UC" + QString(22, 'A');
         auto recording = video();
@@ -189,6 +206,149 @@ class CatalogTest final : public QObject {
             QCOMPARE(page.items.size(), 1);
             QVERIFY(!page.items.first().extra.contains("authorUrl"));
             QVERIFY(!QJsonDocument(page.items.first().toJson()).toJson().contains(input));
+        }
+    }
+
+    void channelLinksUseIdentifiersNotNamesOrExternalUrls() {
+        const QString channelId = "UCabcdefghijklmnopqrstuv";
+        const auto path = "/channel/" + channelId;
+        auto upload = video();
+        upload.remove("authorId");
+        upload.insert("authorUrl", "https://www.youtube.com" + path);
+        const auto detail = parse(query(QueryType::Video, id), QJsonDocument(upload));
+        QCOMPARE(detail.items.size(), 1);
+        QCOMPARE(detail.items.first().authorId, channelId);
+        QCOMPARE(detail.items.first().instanceId, instance.id);
+
+        const QJsonObject message{{"author", "Same name"}, {"content", "Example"}};
+        QJsonArray comments;
+        for (const auto &authorUrl : {path, QString("https://other.example") + path,
+                                      QString("/@name"), QString("/channel/../auth")}) {
+            auto row = message;
+            row.insert("authorUrl", authorUrl);
+            comments.append(row);
+        }
+        auto direct = message;
+        direct.insert("authorId", "UCABCDEFGHIJKLMNOPQRSTUV");
+        direct.insert("authorUrl", path);
+        direct.insert("authorThumbnail", "https://yt3.ggpht.com/person=s88");
+        comments.append(direct);
+        direct.insert("authorId", "../auth/feed");
+        comments.append(direct);
+        const auto page = parse(query(QueryType::Comments, id),
+                                QJsonDocument(QJsonObject{{"videoId", id}, {"comments", comments}}));
+        QCOMPARE(page.items.size(), comments.size());
+        QCOMPARE(page.items[0].authorId, channelId);
+        for (int i : {1, 2, 3, 5})
+            QVERIFY(page.items[i].authorId.isEmpty());
+        const auto author = MediaItem::fromJson(page.items[4].toJson());
+        QCOMPARE(author.authorId, "UCABCDEFGHIJKLMNOPQRSTUV");
+        QCOMPARE(author.instanceId, instance.id);
+        QCOMPARE(author.thumbnail, QUrl("https://office.example/base/ggpht/person=s88"));
+        for (const auto &row : page.items)
+            QVERIFY(!row.extra.contains("authorUrl"));
+    }
+
+    void sortedChannelUploads() {
+        const QString cursor = "opaque+/=&sort_by=other%2B#";
+        for (const auto *sort : {"newest", "oldest", "popular"}) {
+            auto q = query(QueryType::Channel, "UCdemo");
+            q.options = {{"tab", "videos"}, {"sort", sort}};
+            auto request = plan(q);
+            QCOMPARE(request.relative.path(), "/api/v1/channels/UCdemo/videos");
+            QVERIFY(!request.authenticated);
+            QVERIFY(!QUrlQuery(request.relative).hasQueryItem("continuation"));
+            QCOMPARE(QUrlQuery(request.relative).queryItemValue("sort_by"), sort);
+            const QJsonArray videos{video(other), video()};
+            auto page = parse(q, QJsonDocument(QJsonObject{{"videos", videos}, {"continuation", cursor}}));
+            QCOMPARE(page.items.size(), 2);
+            QCOMPARE(page.items[0].id, other);
+            QCOMPARE(page.items[1].id, id);
+            QCOMPARE(page.continuation, cursor);
+            q.continuation = page.continuation;
+            ++q.page;
+            request = plan(q);
+            const QUrlQuery params(request.relative);
+            QCOMPARE(params.queryItemValue("continuation", QUrl::FullyDecoded), cursor);
+            QCOMPARE(params.allQueryItemValues("sort_by"), QStringList{sort});
+            QVERIFY(!params.hasQueryItem("page"));
+            QVERIFY(!request.relative.hasFragment());
+            page = parse(q, QJsonDocument(QJsonObject{{"videos", videos}, {"continuation", cursor}}));
+            QVERIFY(page.continuation.isEmpty());
+        }
+        auto invalid = query(QueryType::Channel, "UCdemo");
+        invalid.options = {{"tab", "videos"}, {"sort", "views"}};
+        QVERIFY(!plan(invalid).error.isEmpty());
+    }
+
+    void legacyChannelUploads() {
+        auto q = query(QueryType::Channel, "UCdemo");
+        for (const auto *tab : {"videos", "shorts", "streams"}) {
+            q.options = {{"tab", tab}};
+            const auto page = parse(q, QJsonDocument(QJsonArray{QJsonValue::Null, video()}));
+            QVERIFY(page.error.isEmpty());
+            QCOMPARE(page.items.size(), 1);
+            QCOMPARE(page.items.first().id, id);
+            QCOMPARE(page.items.first().extra.value("isShort").toBool(), q.options.value("tab") == "shorts");
+            QVERIFY(page.continuation.isEmpty());
+            QVERIFY(!parse(q, QJsonDocument(QJsonObject{{"videos", false}})).error.isEmpty());
+        }
+    }
+
+    void channelPlaylistPages() {
+        auto q = query(QueryType::Channel, "UCdemo");
+        q.options = {{"tab", "playlists"}};
+        const QString cursor = "next+page/==&cursor=%2B#";
+        const QJsonObject sample{{"videoThumbnails", QJsonArray{QJsonObject{{"url", "/vi/example/hq.jpg"}}}}};
+        const QJsonObject list{{"playlistId", "PLsample"}, {"title", "Series"}, {"videoCount", 18},
+                               {"mixId", QJsonValue::Null},
+                               {"author", "Writer"}, {"authorUrl", "/channel/UCabcdefghijklmnopqrstuv"},
+                               {"videos", QJsonArray{QJsonValue::Null, sample}}};
+        const QJsonObject mix{{"mixId", "RDsample"}, {"title", "Unrelated mix"}};
+        QJsonObject data{{"playlists", QJsonArray{mix, list}}, {"continuation", cursor}};
+        const auto page = parse(q, QJsonDocument(data));
+        QCOMPARE(page.items.size(), 1);
+        const auto item = page.items.first();
+        QCOMPARE(item.kind, Kind::Playlist);
+        QCOMPARE(item.id, "PLsample");
+        QVERIFY(!item.extra.contains("mix"));
+        QCOMPARE(item.authorId, "UCabcdefghijklmnopqrstuv");
+        QCOMPARE(item.extra.value("videoCount").toInt(), 18);
+        QCOMPARE(item.thumbnail, QUrl("https://office.example/base/vi/example/hq.jpg"));
+        QCOMPARE(page.continuation, cursor);
+        q.continuation = page.continuation;
+        ++q.page;
+        const auto request = plan(q);
+        QCOMPARE(request.relative.path(), "/api/v1/channels/UCdemo/playlists");
+        QVERIFY(!request.authenticated);
+        const QUrlQuery params(request.relative);
+        QCOMPARE(params.queryItemValue("continuation", QUrl::FullyDecoded), cursor);
+        QVERIFY(!params.hasQueryItem("sort_by"));
+        QVERIFY(!params.hasQueryItem("page"));
+        QVERIFY(parse(q, QJsonDocument(data)).continuation.isEmpty());
+        data["playlists"] = QJsonArray{};
+        data["continuation"] = "next-page";
+        QCOMPARE(parse(q, QJsonDocument(data)).continuation, "next-page");
+        data["authorId"] = "UCother";
+        QVERIFY(!parse(q, QJsonDocument(data)).error.isEmpty());
+        QVERIFY(!parse(q, QJsonDocument(QJsonArray{list})).error.isEmpty());
+        QVERIFY(!parse(q, QJsonDocument(QJsonObject{{"playlists", QJsonArray{mix}}})).error.isEmpty());
+    }
+
+    void unusableChannelCursorsKeepReadableRows() {
+        auto q = query(QueryType::Channel, "UCdemo");
+        q.options = {{"tab", "videos"}};
+        for (const auto &cursor : QJsonArray{42, "  ", "a\nb", QString(8193, 'x')}) {
+            const auto page = parse(q, QJsonDocument(QJsonObject{{"videos", QJsonArray{video()}},
+                                                                {"continuation", cursor}}));
+            QCOMPARE(page.items.size(), 1);
+            QVERIFY(page.continuation.isEmpty());
+            QVERIFY(!page.extra.value("hasMore").toBool());
+            if (cursor.isString()) {
+                auto next = q;
+                next.continuation = cursor.toString();
+                QVERIFY(!plan(next).error.isEmpty());
+            }
         }
     }
 
@@ -314,6 +474,40 @@ class CatalogTest final : public QObject {
             QVERIFY(!catalog::isArtwork(instance, QUrl(value)));
     }
 
+    void thumbnailPreference_data() {
+        QTest::addColumn<QJsonArray>("images");
+        QTest::addColumn<QString>("expected");
+        const auto candidate = [](int width, const QString &name) {
+            return QJsonObject{{"width", width}, {"url", "/vi/" + id + "/" + name + ".jpg"}};
+        };
+        const auto small = candidate(160, "small");
+        const auto medium = candidate(320, "medium");
+        const auto large = candidate(480, "large");
+        const auto wide = candidate(640, "wide");
+        const QJsonObject blocked{{"width", 320}, {"url", "/api/v1/auth/feed"}};
+        QTest::newRow("exact") << QJsonArray{wide, large, medium, small} << QString("medium");
+        QTest::newRow("first-tie") << QJsonArray{medium, candidate(320, "later")} << QString("medium");
+        QTest::newRow("below") << QJsonArray{small, candidate(240, "larger")} << QString("larger");
+        QTest::newRow("above") << QJsonArray{wide, large, small} << QString("large");
+        QTest::newRow("invalid-exact") << QJsonArray{wide, blocked, small, large} << QString("large");
+        QTest::newRow("valid-tie") << QJsonArray{blocked, medium} << QString("medium");
+        QTest::newRow("no-width") << QJsonArray{QJsonObject{{"url", "/vi/" + id + "/only.jpg"}}}
+                                  << QString("only");
+        QTest::newRow("none-approved") << QJsonArray{blocked, QJsonValue::Null} << QString("mqdefault");
+    }
+
+    void thumbnailPreference() {
+        QFETCH(QJsonArray, images);
+        QFETCH(QString, expected);
+        auto row = video();
+        row.insert("videoThumbnails", images);
+        const auto page = parse(query(QueryType::Trending), QJsonDocument(QJsonArray{row}));
+        QCOMPARE(page.items.size(), 1);
+        const auto url = page.items.first().thumbnail;
+        QCOMPARE(url, QUrl("https://office.example/base/vi/" + id + "/" + expected + ".jpg"));
+        QVERIFY(catalog::isArtwork(instance, url));
+    }
+
     void searchAndReleases() {
         const QJsonObject artist{
             {"type", "channel"},
@@ -361,6 +555,29 @@ class CatalogTest final : public QObject {
         result =
             parse(q, QJsonDocument(QJsonObject{{"playlists", QJsonArray{album}}, {"continuation", "more"}}));
         QVERIFY(result.continuation.isEmpty());
+    }
+
+    void songLabelsSurviveIncompleteMusicMetadata() {
+        auto track = video(other);
+        track.insert("musicMetadata", QJsonObject{{"title", "  "}, {"artist", ""}});
+        const auto album = query(QueryType::Album, "OLAK5uy_release");
+        const QJsonObject release{{"playlistId", album.id}, {"title", "Release"}, {"videos", QJsonArray{track}}};
+        const auto songs = parse(album, QJsonDocument(release));
+        QCOMPARE(songs.items.size(), 1);
+        QCOMPARE(songs.items.first().title, "Track");
+        QCOMPARE(songs.items.first().author, "Artist");
+
+        auto recording = video();
+        recording.insert("musicMetadata", QJsonObject{{"title", "Song"}, {"artist", "Band"}});
+        recording.insert("recommendedVideos", QJsonArray{track});
+        auto q = query(QueryType::Video, id);
+        q.options = {{"music", true}};
+        const auto result = parse(q, QJsonDocument(recording));
+        QCOMPARE(result.items.size(), 2);
+        QCOMPARE(result.items.first().title, "Song");
+        QCOMPARE(result.items.first().author, "Band");
+        QCOMPARE(result.items.last().title, "Track");
+        QCOMPARE(result.items.last().author, "Artist");
     }
 
     void albumMembersStayOnOriginUntilVerified() {
@@ -454,6 +671,89 @@ class CatalogTest final : public QObject {
         QCOMPARE(result.items.last().id, other);
     }
 
+    void commentMetadataUsesProviderValues() {
+        const QJsonObject avatar{{"url", "https://yt3.ggpht.com/avatar=s88?ignored=1"}, {"width", 88}};
+        const QJsonObject creator{{"author", "@creator"},
+                                  {"authorId", "UCabcdefghijklmnopqrstuv"},
+                                  {"content", "First"},
+                                  {"authorThumbnails", QJsonArray{avatar}},
+                                  {"authorIsChannelOwner", true},
+                                  {"authorVerified", true},
+                                  {"isPinned", true},
+                                  {"isEdited", false},
+                                  {"likeCount", 80},
+                                  {"publishedText", "1 day ago"},
+                                  {"replies", QJsonObject{{"replyCount", "26"}, {"continuation", "thread"}}}};
+        const QJsonObject other{{"author", "@creator"},
+                                {"content", "Second"},
+                                {"authorThumbnail", "/api/v1/auth/feed"},
+                                {"authorIsChannelOwner", "true"},
+                                {"authorVerified", 1},
+                                {"isPinned", "true"},
+                                {"replies", QJsonObject{{"replyCount", 3}}}};
+        const QJsonObject data{{"commentCount", "4294967296"}, {"comments", QJsonArray{creator, other}}};
+        const auto page = parse(query(QueryType::Comments, id), QJsonDocument(data));
+        QCOMPARE(page.extra.value("commentCount").toInteger(), 4294967296LL);
+        QCOMPARE(page.items.size(), 2);
+        const auto &first = page.items.first();
+        QCOMPARE(first.authorId, creator.value("authorId").toString());
+        QCOMPARE(first.thumbnail, QUrl("https://office.example/base/ggpht/avatar=s88"));
+        QVERIFY(catalog::isArtwork(instance, first.thumbnail));
+        for (const auto key : {"authorIsChannelOwner", "authorVerified", "isPinned", "isEdited", "likeCount",
+                               "publishedText"})
+            QCOMPARE(first.extra.value(key), creator.value(key));
+        QCOMPARE(first.extra.value("replies").toObject().value("replyCount").toInteger(), 26);
+        const auto &second = page.items.last();
+        QVERIFY(second.thumbnail.isEmpty());
+        for (const auto key : {"authorIsChannelOwner", "authorVerified", "isPinned"})
+            QVERIFY(!second.extra.contains(key));
+        const auto replies = second.extra.value("replies").toObject();
+        QCOMPARE(replies.value("replyCount").toInteger(), 3);
+        QVERIFY(!replies.contains("continuation"));
+    }
+
+    void unknownCommentCountsStayUnknown() {
+        const auto q = query(QueryType::Comments, id);
+        const QList<QJsonValue> counts{0, -1, 1.5, true, "invalid", "9223372036854775808",
+                                       QJsonValue::Null, QJsonValue::Undefined};
+        for (const auto &count : counts) {
+            const QJsonObject replies{{"continuation", "thread"}, {"replyCount", count}};
+            const QJsonObject comment{{"content", "Text"}, {"replies", replies}};
+            const QJsonObject data{{"commentCount", count}, {"comments", QJsonArray{comment}}};
+            const auto page = parse(q, QJsonDocument(data));
+            QCOMPARE(page.items.size(), 1);
+            const auto thread = page.items.first().extra.value("replies").toObject();
+            QCOMPARE(thread.value("continuation").toString(), "thread");
+            const auto expected = count == QJsonValue(0) ? count : QJsonValue(QJsonValue::Undefined);
+            QCOMPARE(page.extra.value("commentCount"), expected);
+            QCOMPARE(thread.value("replyCount"), expected);
+        }
+    }
+
+    void commentCursorsAreBoundedAndOpaque() {
+        auto q = query(QueryType::Comments, id);
+        const QString valid = "next+/=&cursor=%2B#";
+        for (const auto &token : {valid, QString("bad\ncursor"), QString(" "), QString(8193, 'x')}) {
+            const QJsonObject comment{{"content", "Text"}, {"replies", QJsonObject{{"continuation", token}}}};
+            const QJsonObject data{{"comments", QJsonArray{comment}}, {"continuation", token}};
+            const auto page = parse(q, QJsonDocument(data));
+            const auto expected = token == valid ? token : QString();
+            QCOMPARE(page.continuation, expected);
+            QCOMPARE(page.items.size(), 1);
+            const auto thread = page.items.first().extra.value("replies").toObject();
+            QCOMPARE(thread.value("continuation").toString(), expected);
+            auto more = q;
+            more.continuation = token;
+            const auto request = plan(more);
+            QCOMPARE(request.error.isEmpty(), token == valid);
+            if (token == valid) {
+                const QUrlQuery params(request.relative);
+                QCOMPARE(params.queryItemValue("continuation", QUrl::FullyDecoded), valid);
+                QVERIFY(!params.hasQueryItem("cursor"));
+            }
+        }
+    }
+
     void commentsAndSuggestions() {
         auto q = query(QueryType::Comments, id);
         const QJsonObject comment{{"author", "Writer"},
@@ -472,6 +772,21 @@ class CatalogTest final : public QObject {
         q = query(QueryType::Suggestions);
         result = parse(q, QJsonDocument(QJsonObject{{"suggestions", QJsonArray{"<term> &amp; other"}}}));
         QCOMPARE(result.extra.value("suggestions").toArray().first().toString(), "<term> & other");
+    }
+
+    void videoDescriptionPrefersPlainText() {
+        auto row = video();
+        const auto q = query(QueryType::Video, id);
+        row.insert("descriptionHtml", "<b>News</b><br>Arts &amp; culture");
+        row.insert("contentHtml", "Comment");
+        row.insert("description", "  ");
+        const auto fallback = parse(q, QJsonDocument(row));
+        QCOMPARE(fallback.items.size(), 1);
+        QCOMPARE(fallback.items.first().description, "News\nArts & culture");
+        row.insert("description", "  Plain & simple  ");
+        const auto plain = parse(q, QJsonDocument(row));
+        QCOMPARE(plain.items.size(), 1);
+        QCOMPARE(plain.items.first().description, "Plain & simple");
     }
 
     void descriptionChaptersRequireAnOrderedIndex() {

@@ -130,6 +130,7 @@ private slots:
         store.setSetting("rate", 1.75);
         store.setSetting("showRelated", true);
         store.setSetting("showComments", false);
+        store.setSetting("hideCommentsByDefault", false);
         store.setSetting("musicHistoryRecordingPaused", true);
         store.setSetting("music-recording-ratings-v1",
                          QVariantMap{{"version", 1}, {"ratings", QVariantMap{{"abcdefghijk", 4}}}});
@@ -189,7 +190,8 @@ private slots:
         QCOMPARE(store.setting("repeatMode").toInt(), 2);
         QCOMPARE(store.setting("rate").toDouble(), 1.75);
         QVERIFY(store.setting("showRelated").toBool());
-        QVERIFY(!store.setting("showComments", true).toBool());
+        QVERIFY(!store.setting("showComments").isValid());
+        QVERIFY(store.setting("hideCommentsByDefault").toBool());
         QCOMPARE(store.items("history").first().extra.value("watchedAt"), song.extra.value("watchedAt"));
         QCOMPARE(store.items("playlist:Road").first().title, song.title);
         QVERIFY(store.contains("playlists", empty));
@@ -208,9 +210,81 @@ private slots:
         QCOMPARE(store.items("playlist:Road").first().id, song.id);
         QVERIFY(store.importProfile(decode(linuxData).profile, true, &error));
         QCOMPARE(store.setting("theme").toString(), "dark");
+        QVERIFY(!store.setting("showComments", true).toBool());
+        QVERIFY(!store.setting("hideCommentsByDefault", true).toBool());
         QVERIFY(store.switchProfile(first));
         QCOMPARE(store.count("downloads"), 1);
         QCOMPARE(store.setting("nonportable").toString(), "excluded-preference");
+    }
+
+    void androidCommentCoverDoesNotChangeCommentAccess() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        store.setSetting("showComments", false);
+        QString error;
+        QStringList skipped;
+        const auto disabled = decode(encode(store.exportProfile(), Format::Android, error, skipped));
+        QVERIFY2(disabled.error.isEmpty(), qPrintable(disabled.error));
+        QCOMPARE(disabled.profile.value("settings").toObject().value("hideCommentsByDefault"), QJsonValue(true));
+        for (const bool covered : {false, true}) {
+            const auto imported = androidSetting("hide-comments-by-default", covered ? "true" : "false");
+            QVERIFY2(imported.error.isEmpty(), qPrintable(imported.error));
+            const auto settings = imported.profile.value("settings").toObject();
+            QVERIFY(!settings.contains("showComments"));
+            QCOMPARE(settings.value("hideCommentsByDefault"), QJsonValue(covered));
+            QVERIFY2(store.importProfile(imported.profile, false, &error), qPrintable(error));
+            QVERIFY(!store.setting("showComments", true).toBool());
+            const auto restored = decode(encode(imported.profile, Format::Android, error, skipped));
+            QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+            QCOMPARE(restored.profile.value("settings").toObject(), settings);
+        }
+    }
+
+    void portableVideoSeekSettings() {
+        QTemporaryDir dir;
+        Store store(dir.path());
+        QString error;
+        QStringList skipped;
+        for (const int step : {5, 10, 15, 20, 30, 60}) {
+            const bool exponential = step > 15;
+            store.setSetting("skipStep", step);
+            store.setSetting("skipExponentially", exponential);
+            const auto profile = store.exportProfile();
+            const auto android = encode(profile, Format::Android, error, skipped);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            const auto rows = QJsonDocument::fromJson(android).object().value("settings").toArray();
+            QVERIFY(rows.contains(QJsonObject{{"name", "skip-step"}, {"value", QString::number(step)}}));
+            QVERIFY(rows.contains(QJsonObject{{"name", "skip-exponentially"},
+                                              {"value", exponential ? "true" : "false"}}));
+            const auto restored = decode(android);
+            QVERIFY2(restored.error.isEmpty(), qPrintable(restored.error));
+            const auto settings = restored.profile.value("settings").toObject();
+            QCOMPARE(settings.value("skipStep"), QJsonValue(step));
+            QCOMPARE(settings.value("skipExponentially"), QJsonValue(exponential));
+            QCOMPARE(profile.value("settings").toObject(), settings);
+        }
+        auto invalid = store.exportProfile();
+        for (const auto &value : QJsonArray{13, 10.5, "10", true}) {
+            invalid["settings"] = QJsonObject{{"skipStep", value}};
+            QVERIFY(!store.importProfile(invalid, true, &error));
+        }
+        for (const auto *toggle : {"hideCommentsByDefault", "skipExponentially"}) {
+            invalid["settings"] = QJsonObject{{toggle, "true"}};
+            QVERIFY(!store.importProfile(invalid, true, &error));
+        }
+        QCOMPARE(store.setting("skipStep").toInt(), 60);
+        for (const auto *invalidStep : {"0", "601", "10.5", "bad"})
+            QVERIFY(!androidSetting("skip-step", invalidStep).error.isEmpty());
+        QVERIFY(!androidSetting("skip-exponentially", "yes").error.isEmpty());
+        auto android = QJsonDocument::fromJson(encode(store.exportProfile(), Format::Android, error, skipped)).object();
+        android["settings"] = QJsonArray{QJsonObject{{"name", "skip-step"}, {"value", "13"}},
+                                         QJsonObject{{"name", "skip-exponentially"}, {"value", "false"}}};
+        const auto custom = decode(QJsonDocument(android).toJson());
+        QVERIFY2(custom.error.isEmpty(), qPrintable(custom.error));
+        QVERIFY(!custom.skipped.isEmpty());
+        const auto saved = custom.profile.value("settings").toObject();
+        QVERIFY(!saved.contains("skipStep"));
+        QCOMPARE(saved.value("skipExponentially"), QJsonValue(false));
     }
 
     void androidPlaybackSettings() {

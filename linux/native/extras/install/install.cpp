@@ -4,15 +4,35 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFileInfo>
 #include <QLabel>
 #include <QMessageBox>
+#include <QProcess>
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 
 namespace videre {
 namespace {
+
+bool refreshOpenWith(const QString &launcher) {
+    const auto updater = QStandardPaths::findExecutable("update-desktop-database");
+    if (updater.isEmpty())
+        return false;
+    QProcess process;
+    process.start(updater, {QFileInfo(launcher).absolutePath()});
+    constexpr int menuUpdateTimeoutMs = 2000;
+    if (!process.waitForFinished(menuUpdateTimeoutMs)) {
+        if (process.state() != QProcess::NotRunning) {
+            process.kill();
+            process.waitForFinished(menuUpdateTimeoutMs);
+        }
+        return false;
+    }
+    return process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+}
 
 class Installer final : public QDialog {
     Q_DECLARE_TR_FUNCTIONS(Installer)
@@ -67,7 +87,7 @@ public:
         connect(uninstall, &QPushButton::clicked, this, [this] { confirm(true); });
         connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         layout->addWidget(buttons);
-        refresh({});
+        refresh(installation::inspect(), {});
         resize(QSize(540, 390).boundedTo(screen()->availableGeometry().size() * 0.9));
     }
 
@@ -78,8 +98,7 @@ private:
     QPushButton *install;
     QPushButton *uninstall;
 
-    void refresh(const QString &result) {
-        const auto state = installation::inspect();
+    void refresh(const installation::Status &state, const QString &result) {
         description->setText(state.installed ? tr("Manage Videre in your applications menu. Updating "
                                                   "replaces the program, launcher, icon and licenses.")
                                              : tr("Add Videre to your applications menu with shortcuts for "
@@ -111,11 +130,17 @@ private:
             if (choice != yes)
                 return;
             QApplication::setOverrideCursor(Qt::WaitCursor);
-            const auto error = installation::apply(remove);
+            auto result = installation::apply(remove);
+            const auto state = installation::inspect();
+            if (result.isEmpty()) {
+                result = remove ? tr("Videre was removed. Your data was kept.")
+                                : tr("Videre is installed. Open it from your applications menu.");
+                if (!refreshOpenWith(state.launcher))
+                    result += tr("\nCould not refresh the Open With menu. "
+                                 "Check that desktop-file-utils is installed.");
+            }
             QApplication::restoreOverrideCursor();
-            refresh(!error.isEmpty() ? error
-                    : remove         ? tr("Videre was removed. Your data was kept.")
-                                     : tr("Videre is installed. Open it from your applications menu."));
+            refresh(state, result);
         });
         box->open();
     }
