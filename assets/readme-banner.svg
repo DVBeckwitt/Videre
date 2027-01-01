@@ -107,7 +107,7 @@
 </g>
 <g id="github-stars" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-weight="600" font-size="39" fill="#DFD6FA">
   <!-- BEGIN STAR HISTORY -->
-    <title id="star-count">53 GitHub stars as of 2026-12-31 UTC</title>
+    <title id="star-count">53 GitHub stars as of 2027-01-01 UTC</title>
     <path d="M380 51 V235 H1100" fill="none" stroke="#A79ACE" stroke-width="3"/>
     <g id="star-axis" text-anchor="end">
     <text x="362" y="249.7" font-size="42" fill="#DFD6FA">0</text>
@@ -118,16 +118,16 @@
     </g>
     <g id="date-axis" text-anchor="middle">
     <path d="M380.0 235 v10" stroke="#A79ACE" stroke-width="3"/>
-    <text x="380.0" y="291">Jul 5</text>
+    <text x="380.0" y="291">Jul ’26</text>
     <path d="M620.0 235 v10" stroke="#A79ACE" stroke-width="3"/>
-    <text x="620.0" y="291">Sep 2</text>
+    <text x="620.0" y="291">Sep ’26</text>
     <path d="M860.0 235 v10" stroke="#A79ACE" stroke-width="3"/>
-    <text x="860.0" y="291">Nov 1</text>
+    <text x="860.0" y="291">Nov ’26</text>
     <path d="M1100.0 235 v10" stroke="#A79ACE" stroke-width="3"/>
-    <text x="1100.0" y="291">Dec 31</text>
+    <text x="1100.0" y="291">Jan ’27</text>
     </g>
-    <path d="M380 235 H424.0 V228.1 H532.0 V224.6 H536.0 V221.1 H568.0 V217.6 H624.0 V214.2 H632.0 V210.7 H648.0 V207.2 H696.0 V203.8 H700.0 V200.3 H760.0 V196.8 H784.0 V193.3 H788.0 V189.9 H796.0 V182.9 H816.0 V179.5 H820.0 V162.1 H828.0 V151.7 H832.0 V144.7 H836.0 V127.4 H844.0 V120.4 H848.0 V113.5 H852.0 V106.5 H856.0 V99.6 H864.0 V96.1 H880.0 V92.7 H912.0 V89.2 H920.0 V85.7 H932.0 V82.2 H936.0 V78.8 H940.0 V75.3 H972.0 V71.8 H984.0 V68.4 H988.0 V64.9 H992.0 V61.4 H1024.0 V57.9 H1048.0 V54.5 H1064.0 V51.0 H1100.0 V51.0 V235 H380 Z" fill="url(#trend)"/>
-    <path d="M380 235 H424.0 V228.1 H532.0 V224.6 H536.0 V221.1 H568.0 V217.6 H624.0 V214.2 H632.0 V210.7 H648.0 V207.2 H696.0 V203.8 H700.0 V200.3 H760.0 V196.8 H784.0 V193.3 H788.0 V189.9 H796.0 V182.9 H816.0 V179.5 H820.0 V162.1 H828.0 V151.7 H832.0 V144.7 H836.0 V127.4 H844.0 V120.4 H848.0 V113.5 H852.0 V106.5 H856.0 V99.6 H864.0 V96.1 H880.0 V92.7 H912.0 V89.2 H920.0 V85.7 H932.0 V82.2 H936.0 V78.8 H940.0 V75.3 H972.0 V71.8 H984.0 V68.4 H988.0 V64.9 H992.0 V61.4 H1024.0 V57.9 H1048.0 V54.5 H1064.0 V51.0 H1100.0 V51.0" fill="none" stroke="#C6ABFF" stroke-width="7"/>
+    <path d="M380 235 H423.8 V228.1 H531.2 V224.6 H535.1 V221.1 H567.0 V217.6 H622.7 V214.2 H630.6 V210.7 H646.5 V207.2 H694.3 V203.8 H698.2 V200.3 H757.9 V196.8 H781.8 V193.3 H785.7 V189.9 H793.7 V182.9 H813.6 V179.5 H817.6 V162.1 H825.5 V151.7 H829.5 V144.7 H833.5 V127.4 H841.4 V120.4 H845.4 V113.5 H849.4 V106.5 H853.4 V99.6 H861.3 V96.1 H877.2 V92.7 H909.1 V89.2 H917.0 V85.7 H929.0 V82.2 H932.9 V78.8 H936.9 V75.3 H968.7 V71.8 H980.7 V68.4 H984.6 V64.9 H988.6 V61.4 H1020.4 V57.9 H1044.3 V54.5 H1060.2 V51.0 H1100.0 V51.0 V235 H380 Z" fill="url(#trend)"/>
+    <path d="M380 235 H423.8 V228.1 H531.2 V224.6 H535.1 V221.1 H567.0 V217.6 H622.7 V214.2 H630.6 V210.7 H646.5 V207.2 H694.3 V203.8 H698.2 V200.3 H757.9 V196.8 H781.8 V193.3 H785.7 V189.9 H793.7 V182.9 H813.6 V179.5 H817.6 V162.1 H825.5 V151.7 H829.5 V144.7 H833.5 V127.4 H841.4 V120.4 H845.4 V113.5 H849.4 V106.5 H853.4 V99.6 H861.3 V96.1 H877.2 V92.7 H909.1 V89.2 H917.0 V85.7 H929.0 V82.2 H932.9 V78.8 H936.9 V75.3 H968.7 V71.8 H980.7 V68.4 H984.6 V64.9 H988.6 V61.4 H1020.4 V57.9 H1044.3 V54.5 H1060.2 V51.0 H1100.0 V51.0" fill="none" stroke="#C6ABFF" stroke-width="7"/>
     <use href="#star-marker" x="1074" y="25"/>
   <!-- END STAR HISTORY -->
 </g>
