@@ -29,7 +29,7 @@ class YoutubePrivacyTest {
             "content-youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com", "www.googleapis.com",
             "i.ytimg.com", "s.ytimg.com", "yt3.ggpht.com", "lh3.googleusercontent.com",
             "www.gstatic.com").forEach { assertTrue(it, isOfficialYoutubeHost(it)) }
-        listOf("invidious.nerdvpn.de", "invidious.dvbeckwitt.duckdns.org", "notyoutube.com",
+        listOf("invidious.nerdvpn.de", "custom.example", "notyoutube.com",
             "youtube.com.example.org", "127.0.0.1").forEach { assertFalse(it, isOfficialYoutubeHost(it)) }
         assertTrue(isOfficialYoutubeUrl("https://www.googleapis.com/youtube/v3/videos".toHttpUrl()))
         assertTrue(isOfficialYoutubeUrl("https://www.googleapis.com/upload/youtube/v3/videos".toHttpUrl()))

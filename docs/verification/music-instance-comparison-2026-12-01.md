@@ -1,13 +1,13 @@
 # Music and Watch instance comparison
 
-On December 1, 2026, anonymous HTTPS checks against the documented DVBeckwitt
+On December 1, 2026, anonymous HTTPS checks against a test
 instance and `https://eu.yt.chocolatemoo53.com` found failures in the upstream
 catalog, recording details, and media responses. The probes used Videre
 1.22.58 (`d7cab3e2`) as the reference for request and source selection. These
 are representative public recordings. JD's recording ID, entry point, and
 private instance configuration are still unknown.
 
-| Public recording | Documented DVBeckwitt instance | ChocolateMoo EU |
+| Public recording | Test instance | ChocolateMoo EU |
 | --- | --- | --- |
 | `v5v7s24mkZg` · Toto Topic recording | Shared recording details returned a JSON HTTP 404 twice. Music and Watch both stop before source selection. Topic channel details and popular uploads returned HTTP 500. | Shared details returned HTTP 200 and four audio formats with the field types Videre requires. Each advertised same-origin `/companion/…` audio URL (itags 251, 140, 250, 249) returned HTTP 403 when requested as supplied. Watch DASH redirected to an operator companion and returned HTTP 403 there. Topic channel details and popular uploads returned HTTP 500. |
 | `dQw4w9WgXcQ` · music and transport control | Shared details returned HTTP 200. The first Music audio source (itag 251) returned HTTP 206 with a WebM header. Watch's progressive source (itag 18) returned HTTP 206 with an MP4 header. The DASH route issued a same-origin redirect. | Shared details returned HTTP 200. The first Music audio source (itag 251) redirected to `eu.yt-comp6.chocolatemoo53.com`, which returned HTTP 403. A Watch HLS request returned HTTP 200 and a playlist. Its segments were outside the probe. This instance's Rick Astley details also lacked `genre: Music`, which the released verified Songs filter requires. |
@@ -23,8 +23,8 @@ The comparison used the same `GET /api/v1/videos/{id}?local=true` request for
 both playback modes, automatic audio ordering, and a Watch manifest or
 progressive candidate as advertised. The requests used direct HTTPS from the
 same host and let each instance choose its backend. The comparison used 40 GETs
-across the two instances, including one repeat of each failing DVBeckwitt details
-request. Audio and progressive requests read up to 512 bytes using
+across the two instances, including one repeat of each failing details
+request on the test instance. Audio and progressive requests read up to 512 bytes using
 `Range: bytes=0-511`. Manifest
 reads were capped at 64 KiB, metadata reads at 1 MiB, and individual socket
 operations at six seconds. The first pass recorded redirects at the frontend.
@@ -36,7 +36,7 @@ the route and payload categories shown above.
 
 ## Operator follow-up
 
-- **DVBeckwitt** can check the extraction/backend logs for anonymous requests
+- The **test instance operator** can check the extraction/backend logs for anonymous requests
   to `/api/v1/videos/v5v7s24mkZg?local=true` (HTTP 404) and
   `/api/v1/videos/jNQXAC9IVRw?local=true` (HTTP 200 with zero response bytes).
   Compare with `/api/v1/videos/dQw4w9WgXcQ?local=true` (HTTP 200, with media
@@ -56,7 +56,7 @@ the route and payload categories shown above.
 
 The same-ID failures occurred at the instance's shared details endpoint or
 before the decoder could receive media. The verified change is this operator
-report. Earlier Android verification recorded advancing Music at DVBeckwitt.
+report. Earlier Android verification recorded advancing Music on the test instance.
 The current comparison measures HTTP responses and their container or playlist
 headers.
 [Earlier Android verification](bug-regression-pass.md#final-apk-android-acceptance)
@@ -67,9 +67,9 @@ approvals. After any operator repair, verify the same selection on Android and
 confirm the native playhead advances. This pass used no Android device or
 emulator.
 
-## December 2 follow-up on the DVBeckwitt instance
+## December 2 follow-up on the test instance
 
-The public DVBeckwitt address served two distinct failures. For the Toto Topic
+The test instance served two distinct failures. For the Toto Topic
 recording above, the upstream player returned `UNPLAYABLE` and supplied no
 stream. The official TOTO upload `FTQbiNvZqaY` and the Daft Punk Topic control
 `ARfJ55bUAw0` both delivered audio through the same instance.

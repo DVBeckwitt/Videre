@@ -39,10 +39,6 @@ class AddServerCubit extends Cubit<AddServerState> {
     'https://invidious.nerdvpn.de',
     chocolateMooInstanceUrl,
   };
-  static const _projectInstance = (
-    url: 'https://invidious.dvbeckwitt.duckdns.org',
-    api: true,
-  );
 
   final TextEditingController urlController =
       TextEditingController(text: 'https://');
@@ -430,11 +426,10 @@ class AddServerCubit extends Cubit<AddServerState> {
       }
       final listed =
           parsePublicInstances(jsonDecode(utf8.decode(response.bodyBytes)));
-      return [
-        ...listed.where(
-            (instance) => _recommendedPublicInstances.contains(instance.url)),
-        _projectInstance,
-      ];
+      return listed
+          .where(
+              (instance) => _recommendedPublicInstances.contains(instance.url))
+          .toList();
     } finally {
       if (client == null) directoryClient.close();
     }

@@ -117,7 +117,7 @@ subscriptions and history returned HTTP 200 without signing in again.
   expose a keyguard media-control card.
 - NerdVPN Music search and playback worked. The compact Korean-title player
   displayed progress and controls without overflow.
-- The existing DVBeckwitt instance was temporarily selected. Music search and
+- A saved test instance was temporarily selected. Music search and
   metadata returned 200, and PSY playback advanced from 00:08 to 00:26 before
   pausing. Song artwork rendered; some channel thumbnails showed placeholders.
   A subsequent anonymous probe of the selected instance's officialpsy image

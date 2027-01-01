@@ -3786,7 +3786,7 @@ void main() {
     });
 
     for (final serverUrl in [
-      'https://invidious.dvbeckwitt.duckdns.org',
+      'https://custom.example',
       'http://$nerdVpnOnionHost',
     ]) {
       test('keeps DASH priority on $serverUrl', () async {

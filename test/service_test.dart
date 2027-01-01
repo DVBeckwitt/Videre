@@ -1325,7 +1325,7 @@ void main() {
 
     for (final origin in [
       'https://invidious.nerdvpn.de',
-      'https://invidious.dvbeckwitt.duckdns.org',
+      'https://custom.example',
     ]) {
       for (final generated in [false, true]) {
         test(
@@ -1519,7 +1519,7 @@ void main() {
         'WEBVTT\n\n00:01.000 --> 00:02.000\nCompanion caption\n\n';
     for (final origin in [
       'https://invidious.nerdvpn.de',
-      'https://invidious.dvbeckwitt.duckdns.org',
+      'https://custom.example',
     ]) {
       for (final generated in [false, true]) {
         test(

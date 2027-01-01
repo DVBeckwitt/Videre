@@ -37,7 +37,7 @@ void main() {
       () {
     for (final host in [
       'invidious.nerdvpn.de',
-      'invidious.dvbeckwitt.duckdns.org',
+      'custom.example',
       'notyoutube.com',
       'youtube.com.example.org',
       '127.0.0.1',

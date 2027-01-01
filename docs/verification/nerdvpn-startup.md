@@ -14,7 +14,7 @@ backend failures without relaxing Invidious-only routing.
 Three alternating request-stage samples per instance used the saved accounts
 and video `tV5UilNUYRY` on the persistent `Videre_NerdVPN_Test` Android emulator.
 All metadata requests returned HTTP 200. On warmed requests, metadata plus DASH
-preparation took 2,426/2,391 ms on NerdVPN and 84/105 ms on the DVBeckwitt
+preparation took 2,426/2,391 ms on NerdVPN and 84/105 ms on a test
 instance. NerdVPN required the watch/check-ID sequence on every sample;
 manifest preparation alone took 1,567/2,092/2,010 ms. These are request-stage
 times, not first-frame or audible-playback times. Local request construction

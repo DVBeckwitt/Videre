@@ -1667,12 +1667,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Stream<({String id, String publisher, String? title})>
           playlists() async* {
         final tried = <String>{};
-        // RDCLAK playlists can redirect to overlapping mix windows on
-        // NerdVPN and to a failing mix endpoint on DVB. Keep the editorial
-        // source available if the regular public list falls short.
-        final preferFull = NerdVpnAccess.supports(server) ||
-            Uri.tryParse(server.url)?.host ==
-                'invidious.dvbeckwitt.duckdns.org';
+        // NerdVPN can redirect editorial playlists to overlapping mix windows.
+        final preferFull = NerdVpnAccess.supports(server);
         final sources = preferFull ? [full, pinned] : [pinned, full];
         for (final source in sources.nonNulls) {
           if (!tried.add(source.id)) continue;

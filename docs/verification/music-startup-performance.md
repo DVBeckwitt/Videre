@@ -46,7 +46,7 @@ captured audio during the switch.
 
 ## Anonymous live sample
 
-Eight distinct public songs played through the anonymous DVBeckwitt Invidious
+Eight distinct public songs played anonymously through a test Invidious
 instance on the same emulator. Four taps requested details at selection. For the
 other four, the fixture prepared the intended song immediately before tapping
 and waited for its details. All eight advanced at the native player with one

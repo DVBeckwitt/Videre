@@ -41,12 +41,11 @@ Add or switch instances in **Settings → Instances → Manage saved accounts**.
 
 When automatic backend fallback is enabled for an instance, Videre tries the selected backend first and can try eligible alternatives on the same account. **Instances** has first choices and ordered backups for Video playback, Music, and Downloads. **Instances → Playback recovery** holds the alternate backend limit and shows the starts and failures Videre uses to rank eligible retries. **Connection help** checks the video API and offers retry, instance switching, or a link to the instance’s video page. [Instance preferences](profiles-and-authentication.md#instances-and-subscription-accounts)
 
-Videre suggests NerdVPN and ChocolateMoo from the official Invidious directory, plus the project-verified DVBeckwitt instance. Test your choice before saving, since availability can change. [Official Invidious directory](https://docs.invidious.io/instances/)
+Videre suggests NerdVPN and ChocolateMoo from the official Invidious directory. Test your choice before saving, since availability can change. [Official Invidious directory](https://docs.invidious.io/instances/)
 
 | Instance | Recorded Android check |
 |---|---|
 | [NerdVPN](https://invidious.nerdvpn.de) | November 10, 2026 — Video and Music playback, captions, background controls, and downloaded audio. An API key is required. [Coverage and limits](verification/nerdvpn-default-privacy.md) |
-| [DVBeckwitt](https://invidious.dvbeckwitt.duckdns.org) | Search, Watch, and Music playback have passed on a credential-free account. [Watch verification](verification/issue-49-sign-in.md#https-and-saved-nerdvpn-follow-up) · [Music verification](verification/bug-regression-pass.md#final-apk-android-acceptance) |
 | [ChocolateMoo](https://yt.chocolatemoo53.com) | November 26, 2026 — Music search, Music and Watch playback, and a Watch request using Backend4 after approving the media hosts. [Operator status](https://status.chocolatemoo53.com/) |
 
 To run your own instance, follow the [Invidious installation guide](https://docs.invidious.io/installation/).

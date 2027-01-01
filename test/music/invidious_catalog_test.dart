@@ -962,16 +962,18 @@ void main() {
         });
       }
 
-      test('DVB uses the public list before its failing Lo-Fi mix redirect',
+      test('NerdVPN uses the public list before its Lo-Fi mix redirect',
           () async {
-        const dvb =
-            Server(id: 'dvb', url: 'https://invidious.dvbeckwitt.duckdns.org/');
-        await db.upsertServer(dvb);
+        const account = Server(
+            id: 'nerdvpn',
+            url: 'https://invidious.nerdvpn.de/',
+            customHeaders: {'X-Instance-Access': 'fixture-access'});
+        await db.upsertServer(account);
         await InstanceActivityPreferences.save(
             db,
             InstanceActivity.music,
             InstanceActivityPreference(
-                primaryChoice: InstanceActivityPreferences.choiceId(dvb)));
+                primaryChoice: InstanceActivityPreferences.choiceId(account)));
         await db.saveSetting(SettingsValue(browsingCountry, 'US'));
         final full = usMusicGenreFullPlaylists['lo-fi']!;
         respond = (request) async {
@@ -988,7 +990,7 @@ void main() {
             isCurrent: () => true);
         expect(tracks.map((item) => item.videoId).toSet().length,
             greaterThanOrEqualTo(50));
-        expect(requests.single.url.host, Uri.parse(dvb.url).host);
+        expect(requests.single.url.host, Uri.parse(account.url).host);
       });
 
       for (final lookalike in [false, true]) {
@@ -9419,7 +9421,7 @@ void main() {
 
   for (final origin in [
     'https://invidious.nerdvpn.de',
-    'https://invidious.dvbeckwitt.duckdns.org',
+    'https://custom.example',
   ]) {
     test('catalog requests retain $origin and its account context', () async {
       final account = Server(url: origin, id: 'music-account', customHeaders: {

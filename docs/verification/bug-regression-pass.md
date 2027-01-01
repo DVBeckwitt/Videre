@@ -133,7 +133,7 @@ Play resumed by 2.557 seconds while Android stayed asleep. These were media
 session commands, not a physical lock-screen-card tap. Receipt:
 `native-final/screenoff-summary.json`.
 
-On `invidious.dvbeckwitt.duckdns.org`, a fresh Music song selection played through
+On a test instance, a fresh Music song selection played through
 that instance's HTTPS `/videoplayback` route. Native position advanced from
 6.012 to 9.074 seconds with no error before pausing. The artwork and wrapped
 Korean title rendered cleanly; unavailable channel images used local initials.

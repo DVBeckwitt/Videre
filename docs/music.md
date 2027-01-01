@@ -405,8 +405,8 @@ genres that can open directly from a chart or curated playlist. If there is
 no chart or it has fewer than 50 eligible songs, Videre looks for a public
 genre playlist through your Music instance. US sources include YouTube Music lists for House, Lo-Fi,
 Opera, Trap, Salsa and Bluegrass, The Ambient Zone for Ambient, Vevo for Afrobeats,
-Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN and
-DVB, Videre tries a regular public playlist first for genres where a mix
+Deutsche Grammophon for Classical and Redlist for Blues. On NerdVPN, Videre
+tries a regular public playlist first for genres where a mix
 can repeat songs or fail to load. These are unranked
 Discover selections. Videre checks the publisher, playlist ID, genre and
 visibility. Videre can check later pages when the first page contains too
@@ -1446,7 +1446,7 @@ or pausing Music history also clears the measurement session.
 
 The canonical `tools/validate.dart` checks include the offline `test/music`
 suite alongside player, download, profile, and video regressions. The Invidious
-adapter tests exercise both NerdVPN and `invidious.dvbeckwitt.duckdns.org` origins with
+adapter tests exercise NerdVPN and a second test origin with
 mocked transport, standard API paths and authentication routing, complete
 playlist pagination, and rejection of stale results. UI tests cover Home and
 search, local library actions, hidden legacy album bookmarks, and artwork proxying.

@@ -304,7 +304,7 @@ void main() {
       final backup = BackendPlayback.instanceFallback(
           primary,
           const Server(
-              url: 'https://invidious.dvbeckwitt.duckdns.org/',
+              url: 'https://custom.example/',
               id: 'private-id',
               name: 'private account'));
       MusicStartupMeasurements.start();
@@ -332,12 +332,12 @@ void main() {
       }
       final entry =
           MusicStartupMeasurements.summary!.recoveredBy.entries.single;
-      expect(entry.key,
-          (provider: MusicStartupProvider.dvBeckwitt, position: null));
+      expect(
+          entry.key, (provider: MusicStartupProvider.custom, position: null));
       expect(
           entry.value, (count: 2, averageMs: 200, medianMs: 200, p95Ms: 300));
       expect(lines.join(), isNot(contains('private')));
-      expect(lines.join(), isNot(contains('duckdns')));
+      expect(lines.join(), isNot(contains('custom.example')));
     });
 
     test('one failure reason and one cooldown at most per attempt', () {

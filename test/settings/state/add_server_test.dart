@@ -170,16 +170,13 @@ void main() {
           () => AddServerCubit.parsePublicInstances({}), throwsFormatException);
     });
 
-    test('offers the project instance without sending server headers',
-        () async {
+    test('an empty directory adds no instances or server headers', () async {
       final client = MockClient((request) async {
         expect(request.url.toString(), AddServerCubit.directoryUrl);
         expect(request.headers, isEmpty);
         return http.Response('[]', 200);
       });
-      expect(await AddServerCubit.getPublicInstances(client: client), [
-        (url: 'https://invidious.dvbeckwitt.duckdns.org', api: true),
-      ]);
+      expect(await AddServerCubit.getPublicInstances(client: client), isEmpty);
     });
 
     test('suggests only curated hosts even when the directory offers Nadeko',
@@ -192,7 +189,7 @@ void main() {
               entry('https://invidious.f5.si'),
               entry('https://inv.nadeko.net', api: true),
               entry('https://inv-ygg.nadeko.net', api: true),
-              entry('https://invidious.dvbeckwitt.duckdns.org'),
+              entry('https://custom.example'),
               entry('https://invidious.nerdvpn.de', api: false),
               entry('https://yt.chocolatemoo53.com', api: true),
               entry('https://invidious.tiekoetter.com', api: true),
@@ -205,7 +202,6 @@ void main() {
       expect(
           instances,
           unorderedEquals([
-            (url: 'https://invidious.dvbeckwitt.duckdns.org', api: true),
             (url: 'https://invidious.nerdvpn.de', api: false),
             (url: 'https://yt.chocolatemoo53.com', api: true),
           ]));

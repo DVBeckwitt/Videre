@@ -57,7 +57,7 @@ cannot be overwritten by the controller's old autoplay snapshot. TV Music's
 explicit Retry now uses the shared retry method, including offline playback.
 
 The channel-image investigation sampled three advertised officialpsy sizes
-through DVBeckwitt's `/ggpht` route. All returned 302 to `/feed/popular`; no
+through the test instance's `/ggpht` route. All returned 302 to `/feed/popular`; no
 redirect or original Google URL was requested. There was no supported private
 alternative in these observations. Channel avatars now render an initial
 while private artwork loads or after its finite candidates fail.
@@ -153,7 +153,7 @@ That pre-correction APK has SHA-256
 as `app-debug-playback-followup-before-permanent-focus.apk`. Its own built-in
 watchdog also advanced its observations while asleep with the VM connection
 closed: 15.999 seconds between samples, matching 15.971 seconds of native
-progress. Both-instance Music playback, DVBeckwitt avatar initials, TV History
+progress. Both-instance Music playback, avatar initials on the test instance, TV History
 and empty Watch Later layouts passed, and the default environment was restored.
 These measurements are scoped to that earlier artifact. Its immutable receipt
 is `followup-native/native-acceptance-receipt.json`.
@@ -181,7 +181,7 @@ Final-artifact receipts are under `followup-native-final/`, including
 `screenoff-summary.json`, `watchdog-existing-samples.json`, and
 `exact-video-audio-failure.json`.
 
-On the corrected APK, DVBeckwitt Music metadata returned 200 and native playback
+On the corrected APK, the test instance returned 200 for Music metadata and native playback
 advanced from 19.376 to 21.799 seconds before pausing at 21.873 seconds. Song art
 rendered and unavailable channel images showed clean local initials.
 
@@ -200,7 +200,7 @@ hardware. Deterministic recovery/stall and interruption failures were exercised
 in automated tests; successful live playback does not reproduce every upstream
 failure. The final exact-video audio stream returned HTTP 403 despite successful
 metadata and a manual Retry. NerdVPN's live onion service remained unreachable
-during the bounded probe, and the sampled DVBeckwitt channel-image route remained
+during the bounded probe, and the sampled channel-image route on the test instance remained
 unavailable (the avatar fallback handles its presentation).
 Linux-hosted CI and the full Nix-backed live integration suite are unavailable
 in this local Windows run. No remote validation, push, merge, or release is

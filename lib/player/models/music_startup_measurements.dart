@@ -3,7 +3,6 @@ part of 'music_playback_trace.dart';
 enum MusicStartupDecoder { standby, prewarmed, fresh, unknown }
 
 enum MusicStartupProvider {
-  dvBeckwitt,
   chocolateMooUS,
   chocolateMooEU,
   nerdVpn,
@@ -18,8 +17,6 @@ typedef MusicStartupCooldown = ({MusicStartupInstance instance, int seconds});
 
 MusicStartupInstance _instanceLabel(Server server, int? position) {
   final provider = switch (server.url.replaceFirst(RegExp(r'/$'), '')) {
-    'https://invidious.dvbeckwitt.duckdns.org' =>
-      MusicStartupProvider.dvBeckwitt,
     chocolateMooInstanceUrl => MusicStartupProvider.chocolateMooUS,
     'https://eu.yt.chocolatemoo53.com' => MusicStartupProvider.chocolateMooEU,
     'https://invidious.nerdvpn.de' => MusicStartupProvider.nerdVpn,

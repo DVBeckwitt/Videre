@@ -40,7 +40,7 @@ An older saved NerdVPN account could also fail its first **Find media hosts** ch
 
 Formatting and strict analysis passed on the follow-up. All 4,551 offline Flutter tests passed, with six optional live tests skipped. The follow-up Android profile APK SHA-256 is `494ec6c803c5fa96fd31ccfbef7c902bd9b1ca2b1203f61d6e9abe9765b11467`. After updating, the saved NerdVPN account remained logged in and the media-host sample check completed without finding an additional host.
 
-On that final APK, a credential-free account at `https://invidious.dvbeckwitt.duckdns.org` returned live search and watch metadata. Android playback advanced from 5,524 to 12,673 ms. A separate instance at `https://eu.yt.chocolatemoo53.com` also returned search and watch results, and the sample discovered two companion addresses. Videre blocked a playback route outside the account’s approved origins. The discovery dialog was canceled without approving new hosts.
+On that final APK, a credential-free account on a test instance returned live search and watch metadata. Android playback advanced from 5,524 to 12,673 ms. A separate instance at `https://eu.yt.chocolatemoo53.com` also returned search and watch results, and the sample discovered two companion addresses. Videre blocked a playback route outside the account’s approved origins. The discovery dialog was canceled without approving new hosts.
 
 The isolated Android instrumentation package passed 19 gateway-cookie, WebView and media privacy, NerdVPN transport, and HTTPS companion tests. Two session restart tests also passed in separate seed and check processes. The HTTPS companion fixture decoded an approved stream without forwarding the instance’s credentials, and the unapproved host received no connection. Generic protected HTTPS coverage used the emulator fixtures and the phone/TV widgets.
 
@@ -74,7 +74,7 @@ The regression APK SHA-256 is
 `c3ac019f614aced1f02debc984a98eae0de6ca320dbbe9a3fd5a256449b1147d`.
 On that APK, NerdVPN search and watch metadata loaded, and native playback
 advanced from 57,194 to 63,221 ms. The sample companion probe reported that
-it could not finish the check. After switching to ordinary DVBeckwitt HTTPS
+it could not finish the check. After switching to HTTPS on the test instance
 and restarting, search and watch metadata loaded, and native playback
 advanced from 62,907 to 71,967 ms. In release notes, **Links in this release**
 opened the copy dialog for the tagged v1.22.51 playback verification page.

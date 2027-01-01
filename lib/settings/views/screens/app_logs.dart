@@ -231,7 +231,6 @@ Iterable<Widget> _measurementRows(BuildContext context, AppLocalizations locals,
 
 String _instanceName(AppLocalizations locals, MusicStartupInstance instance) =>
     switch (instance.provider) {
-      MusicStartupProvider.dvBeckwitt => 'DVBeckwitt',
       MusicStartupProvider.chocolateMooUS => 'ChocolateMoo US',
       MusicStartupProvider.chocolateMooEU => 'ChocolateMoo EU',
       MusicStartupProvider.nerdVpn => 'NerdVPN',

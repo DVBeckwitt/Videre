@@ -67,7 +67,7 @@ Android 16/API 36 x86_64 phone emulator without resetting account data.
   advanced to 00:28, continued for nine seconds with Android Home in front, and
   returned paused at 00:37. The actual Video player settings had no direct-playback
   switch.
-- `https://invidious.dvbeckwitt.duckdns.org`: Music search, artwork and PSY audio
+- On a test instance, Music search and artwork loaded and PSY audio
   played. A regular video decoded and advanced from 17:36 to 17:41 before pausing.
 - The limited app Service log recorded the two instance hosts, SponsorBlock and
   Return YouTube Dislike, with no official YouTube host. This is supporting

@@ -23,8 +23,8 @@ Windows scheduling and scripted transport delays. [Fixture and comparison](music
 
 ## Live Invidious comparison
 
-The candidate passed all 10 catalog tests against the documented anonymous
-DVBeckwitt instance. Localhost passed 10 of 16 tests on both the unchanged
+The candidate passed all 10 catalog tests against an anonymous
+test instance. Localhost passed 10 of 16 tests on both the unchanged
 baseline and the candidate. The same six cases failed in both runs. The local
 server answered search but returned HTTP 500 on recording details and playlist
 insertion. Both runs logged Companion proof-of-origin token validation failures.
@@ -77,7 +77,7 @@ Two online selections on the signed-in Music route returned HTTP 200 without
 an admitted audio source. One selection had three HTTP 200 responses across
 the configured playback routes. This led to a regression test that reproduces
 the responses and checks that the final diagnostic reports no playable
-rendition. On the separate anonymous DVBeckwitt route, the documented public
+rendition. On the separate anonymous test route, the documented public
 transport control yielded four audio renditions and a same-origin HTTP 206
 WebM range response. The isolated Android driver then played the public
 control anonymously. The active audio output advanced from 7,616 to 65,280
