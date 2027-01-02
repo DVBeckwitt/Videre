@@ -28,7 +28,19 @@ video frame, record and shield. The combined ad and sponsor symbol adds a
 crossed-out ad to the [SponsorBlock logo](https://github.com/ajayyy/SponsorBlock/blob/6e7015fc8d063c5e07be150b543bc2c34f9c38da/public/icons/LogoSponsorBlocker512px.png)
 by [@munadikieh](https://sponsor.ajay.app/).
 
-The three [README](../README.md) images show Videre 1.22.70 at
+The two Linux screenshots in the [README](../README.md) show the public
+[Videre 1.22.80 Arch Linux build](https://github.com/DVBeckwitt/Videre/releases/tag/v1.22.80).
+We captured the running app in the Classic purple dark theme in an isolated
+X11 session. Both PNGs show the full app window without edits.
+
+- [Video Home](../screenshots/readme-linux-video.png) (1184 × 816) shows six
+  Blender open movies from a local demo catalog. See the
+  [film credits and licenses](#movie-artwork-credits).
+- [Local music](../screenshots/readme-linux-music.png) (1176 × 735) shows
+  *Afterglow* playing from a folder of twelve silent FLAC files with original
+  cover art. The song titles and artists are fictional.
+
+The three Android images in the README show Videre 1.22.70 at
 [`a705fc7e`](https://github.com/DVBeckwitt/Videre/commit/a705fc7e6342c5a5b2d0184f2e390adf1ed1dcf2).
 Flutter rendered the app’s widgets with demo data in the Classic purple dark
 theme at 392 × 800 logical pixels (1176 × 2400 PNGs). These are illustrations
@@ -122,6 +134,8 @@ licenses; these credits do not imply endorsement by Blender.
 | **Spring** — © Blender Foundation / cloud.blender.org/spring | [Official thumbnail](https://video.blender.org/lazy-static/thumbnails/3d95fb3d-c866-42c8-9db1-fe82f48ccb95.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); [project license notice](https://studio.blender.org/projects/spring/pages/about/) |
 | **Sintel** — © copyright Blender Foundation / durian.blender.org | [Official thumbnail](https://video.blender.org/lazy-static/thumbnails/0eb052d0-fd51-43e6-aa33-ecdbf77a5d40.jpg) | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); [project license notice](https://durian.blender.org/sharing/) |
 | **Cosmos Laundromat: First Cycle** — © Blender Foundation / gooseberry.blender.org | [Official thumbnail](https://video.blender.org/lazy-static/thumbnails/f507dfdc-e73e-45a4-9778-d758cbe1ce96.jpg) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); [Blender Studio content license](https://studio.blender.org/terms-and-conditions/) and [project CC BY confirmation](https://gooseberry.blender.org/production-update-2020/) |
+| **Caminandes 3: Llamigos** — © Blender Foundation / cloud.blender.org/p/caminandes-3 | [Official thumbnail](https://video.blender.org/lazy-static/thumbnails/23f3ef79-15dc-44c5-aa45-cf92e78a4509.jpg) | [Creative Commons Attribution](https://video.blender.org/api/v1/videos/5ruRYckTcQMTMQvyqMnVsr) · [Blender Studio notice](https://studio.blender.org/blog/caminandes-3-caminandes-on-creative-commons-blog/) |
+| **Glass Half** — (CC) Blender Foundation \| studio.blender.org | [Official thumbnail](https://video.blender.org/lazy-static/thumbnails/64222c8a-c4c7-4b3b-9850-7fb2078edcf6.jpg) | [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) · [Project license notice](https://studio.blender.org/projects/glass-half/pages/licensing/) |
 
 Film metadata comes from the corresponding official
 [Blender Open Movies channel](https://video.blender.org/video-channels/blender_open_movies).

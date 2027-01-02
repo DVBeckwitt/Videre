@@ -4,23 +4,45 @@
 
 Watch YouTube through [Invidious](https://invidious.io) without a Google account. Videre **personalizes video and music recommendations on your device**.
 
-**[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest)** · Android 7.0+ · [Verify the APK](#verify-the-apk) · **[Linux desktop](./docs/using-videre.md#linux-desktop)** · [Get started](./docs/using-videre.md#start-watching) · [Music guide](./docs/music.md) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
+| Platform | Download |
+| --- | --- |
+| Android 7.0+ | **[Download the APK](https://github.com/DVBeckwitt/Videre/releases/latest/download/app-release.apk)** |
+| Ubuntu 24.04 (x86_64) | **[Download for Ubuntu](https://github.com/DVBeckwitt/Videre/releases/latest/download/videre-linux-x64.tar.gz)** |
+| Arch Linux (x86_64) | **[Download for Arch](https://github.com/DVBeckwitt/Videre/releases/latest/download/videre-linux-arch-x64.tar.gz)** |
+
+[Get started on Android](./docs/using-videre.md#start-watching) · [Install on Linux](./docs/using-videre.md#install-and-launch-videre) · [All releases](https://github.com/DVBeckwitt/Videre/releases) · [Verify your download](#verify-your-download) · [Matrix chat](https://matrix.to/#/#Videre:matrix.org)
 
 <p align="center">
-  <a href="./screenshots/readme-video.png"><img src="./screenshots/readme-video.png" width="30%" alt="For you video recommendations with Blender open movies"></a>&nbsp;
-  <a href="./screenshots/readme-player.png"><img src="./screenshots/readme-player.png" width="32%" alt="Music player with Afterglow playing from the device and Ember queued next"></a>&nbsp;
-  <a href="./screenshots/readme-discover.png"><img src="./screenshots/readme-discover.png" width="30%" alt="Music discovery with personalized song suggestions"></a>
+  <a href="./screenshots/readme-video.png"><img src="./screenshots/readme-video.png" width="24%" alt="For You on Android with Spring and Big Buck Bunny"></a>&nbsp;
+  <a href="./screenshots/readme-linux-video.png"><img src="./screenshots/readme-linux-video.png" width="71%" alt="Video Home on Linux with six Blender open movies"></a>
 </p>
 
 ## YouTube Music and local files
 
-Stream music or play local files in one dedicated player. Explore **daily mixes** or start **song radio**. Follow **synced lyrics** when available, crossfade tracks and adjust the equalizer.
+Stream music through your chosen Invidious instance or play local files offline. Explore **daily mixes** or start **song radio**. Follow **synced lyrics** when available, crossfade local tracks and adjust the equalizer. [Music guide](./docs/music.md)
+
+<p align="center">
+  <a href="./screenshots/readme-linux-music.png"><img src="./screenshots/readme-linux-music.png" width="59%" alt="Local music on Linux with twelve songs and Afterglow playing"></a>
+  <a href="./screenshots/readme-player.png"><img src="./screenshots/readme-player.png" width="18%" alt="Now Playing on Android with Afterglow playing and Ember queued next"></a>
+  <a href="./screenshots/readme-discover.png"><img src="./screenshots/readme-discover.png" width="18%" alt="Discover on Android with personalized song suggestions"></a>
+</p>
 
 ## Watch anywhere
 
-- Download videos, music and playlists for **offline playback** on phones and tablets.
-- Keep listening in the **background** or watch in **picture-in-picture**.
-- Send videos to **Android TV** and use your phone as the remote over trusted Wi-Fi.
+Download videos, music and playlists for **offline playback**. Keep listening in the **background** or watch in **picture-in-picture**. Send videos to Videre on **Android TV** and use your phone or computer as the remote over trusted Wi-Fi.
+
+| Feature | Android | Linux |
+| --- | --- | --- |
+| Picture-in-picture | Press Home where supported | Press **Ctrl+Shift+P** |
+| Downloads | Phones and tablets | Desktop |
+| Local music | Browse songs on your device | Add folders to your library |
+| Playback controls | Touch, notifications and TV remote | Keyboard shortcuts and media keys |
+
+## Linux desktop
+
+Videre’s native Linux app uses C++, Qt 6 and libmpv. It runs on **Wayland** and **X11**. Install the [libraries for your distribution](./docs/using-videre.md#linux-runtime-libraries), extract the archive and open **Install Videre**.
+
+Press **Ctrl+L** to search, **Ctrl+O** to open a file or **Ctrl+/** to see all shortcuts. Open **Settings → Help & support → Check for updates** to [install a newer version](./docs/using-videre.md#update-videre-on-linux) or turn on daily alerts.
 
 ## Choose what you see
 
@@ -29,7 +51,19 @@ Stream music or play local files in one dedicated player. Explore **daily mixes*
 - Replace clickbait titles and thumbnails with **DeArrow**.
 - See estimated dislike counts with **Return YouTube Dislike**.
 
-## Verify the APK
+## Verify your download
+
+### Verify the Linux archive
+
+Save [SHA256SUMS](https://github.com/DVBeckwitt/Videre/releases/latest/download/SHA256SUMS) from the same release as your archive. Run this command in the folder containing both files.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+Check that your archive’s name appears with `OK` before you extract it.
+
+### Verify the APK
 
 For APKs from Videre’s GitHub releases, copy both lines into [AppVerifier](https://github.com/soupslurpr/AppVerifier). They identify the Android package and the SHA-256 fingerprint of its signing certificate.
 
@@ -37,8 +71,6 @@ For APKs from Videre’s GitHub releases, copy both lines into [AppVerifier](htt
 com.github.dvbeckwitt.videre
 E6:F7:0A:6E:AF:AD:31:F1:1A:8D:19:EA:F2:45:8F:4D:BC:BC:F1:94:4E:A1:69:9E:F0:59:8E:00:8A:F7:B3:F5
 ```
-
-Each release also includes `SHA256SUMS` for checking individual downloaded files.
 
 ---
 

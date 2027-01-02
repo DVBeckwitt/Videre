@@ -1,6 +1,6 @@
 # Using Videre
 
-[<img src="../assets/star-history.svg" align="right" width="340" alt="Videre GitHub star history">](star-history.md) The [project README](../README.md) has the Android download. This guide covers setup, common playback actions and the services your device contacts.
+[<img src="../assets/star-history.svg" align="right" width="340" alt="Videre GitHub star history">](star-history.md) The [project README](../README.md) has downloads for Android and Linux. [Start watching on Android](#start-watching) or [install Videre on Linux](#install-and-launch-videre). This guide covers setup, common playback actions and the services your device contacts.
 
 [![Build](https://github.com/DVBeckwitt/Videre/actions/workflows/build.yml/badge.svg)](https://github.com/DVBeckwitt/Videre/actions/workflows/build.yml)
 
