@@ -4,6 +4,8 @@
 
 Watch YouTube and **stream music through [Invidious](https://invidious.io)** without a Google account.
 
+**No self-hosting required.** Choose **NerdVPN** or **ChocolateMoo** (**Choco** on Linux) from the [public instances](./docs/using-videre.md#start-watching) Videre lists by default. NerdVPN requires an [API key](./docs/profiles-and-authentication.md#nerdvpn-api-access). You can also add your own server.
+
 **Save multiple Invidious instances.** If one can’t play a public video or song, Videre can try a backup you chose. On [Linux](#linux-desktop), **Watch**, **Music** and **Downloads** can each have their own first choice and up to two backups.
 
 | Platform | Download |
