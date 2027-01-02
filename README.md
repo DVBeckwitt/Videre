@@ -2,7 +2,9 @@
 
 # Ad-free video and music for Android and Linux
 
-Watch YouTube through [Invidious](https://invidious.io) without a Google account. Videre **personalizes video and music recommendations on your device**.
+Watch YouTube and **stream music through [Invidious](https://invidious.io)** without a Google account.
+
+**Save multiple Invidious instances.** If one can’t play a public video or song, Videre can try a backup you chose. On [Linux](#linux-desktop), **Watch**, **Music** and **Downloads** can each have their own first choice and up to two backups.
 
 | Platform | Download |
 | --- | --- |
@@ -19,7 +21,9 @@ Watch YouTube through [Invidious](https://invidious.io) without a Google account
 
 ## YouTube Music and local files
 
-Stream music through your chosen Invidious instance or play local files offline. Explore **daily mixes** or start **song radio**. Follow **synced lyrics** when available, crossfade local tracks and adjust the equalizer. [Music guide](./docs/music.md)
+Stream music through your chosen Invidious instance or play local files offline. Videre **personalizes video and music recommendations on your device**.
+
+Explore **daily mixes** or start **song radio**. Follow **synced lyrics** when available, crossfade local tracks and adjust the equalizer. [Music guide](./docs/music.md)
 
 <p align="center">
   <a href="./screenshots/readme-linux-music.png"><img src="./screenshots/readme-linux-music.png" width="59%" alt="Local music on Linux with twelve songs and Afterglow playing"></a>
@@ -39,6 +43,10 @@ Download videos, music and playlists for **offline playback**. Keep listening in
 | Playback controls | Touch, notifications and TV remote | Keyboard shortcuts and media keys |
 
 ## Linux desktop
+
+You can watch videos through one instance and stream music through another. Add both in **Settings → Profile & connections → Manage instances**.
+
+Under **Playback routes**, set your **First choice** for each activity. Add **Backup 1** and **Backup 2** if you want them. Choose **Apply**, then **Check saved backups…** to test them. Direct links stay on your first choice until Videre confirms they’re public.
 
 Videre’s native Linux app uses C++, Qt 6 and libmpv. It runs on **Wayland** and **X11**. Install the [libraries for your distribution](./docs/using-videre.md#linux-runtime-libraries), extract the archive and open **Install Videre**.
 
